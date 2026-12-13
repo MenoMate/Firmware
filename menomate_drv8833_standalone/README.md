@@ -23,11 +23,12 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
 | `b` | Off-body heater check for five seconds after the independent cutoff is verified. Powers the pad for up to three one-second bursts. |
+| `c` | Off-body combined-load check after the independent cutoff is verified. Motor runs for five seconds. The heater starts 500 ms later and pulses while the motor runs. |
 | `h` / `j` / `k` | Heat at 35 / 37 / 39 °C pad setpoint for up to 90 seconds, once unlocked |
 | `s` | Stop both outputs |
 | `r` | Clear a latched heat fault after inspection, with a valid reading at or below 38 °C. Outputs stay off until a fresh start command. |
 
-The driver receives 20 kHz motor PWM. Each vibration session starts at full duty. Wave runs four identical cycles in five seconds. Each cycle holds its crest for 250 ms, eases down for 500 ms, then eases back up for 500 ms. Pulse repeats the brief startup command after each off interval. For these bench tests the firmware runs one actuator at a time. Commands received during an active session do not queue another session. If the motor will not move, use `t` to try the startup pulse alone, with the heater disconnected. If `t` runs but the motor remains still, check VCC under load, the J1/EEP enable, and the connections from GPIO 5 to IN3 and from OUT3/OUT4 to the motor. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
+The driver receives 20 kHz motor PWM. Each vibration session starts at full duty. Wave runs four identical cycles in five seconds. Each cycle holds its crest for 250 ms, eases down for 500 ms, then eases back up for 500 ms. Pulse repeats the brief startup command after each off interval. Only the combined-load diagnostic runs both actuators. Commands received during an active session do not queue another session. If the motor will not move, use `t` to try the startup pulse alone, with the heater disconnected. If `t` runs but the motor remains still, check VCC under load, the J1/EEP enable, and the connections from GPIO 5 to IN3 and from OUT3/OUT4 to the motor. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
 
 Confirm five-second operation at 90% and 100% under the verified voltage and current limit before using those settings. The observed 40% and 60% steady settings did not reliably sustain useful vibration on this motor.
 
@@ -36,6 +37,12 @@ Confirm five-second operation at 90% and 100% under the verified voltage and cur
 Verify the heater's rated voltage, current-limited supply and installed independent cutoff first. Set `cutoffVerified = true`, leave `ntcCalibrated = false`, and upload the sketch. Place the pad unfolded on a heat-resistant bench surface and keep the motor disconnected. Secure the NTC and a separate contact probe to the pad. Keep the physical power disconnect accessible.
 
 Record the starting temperature and NTC voltage, then send `b` once. The heater turns off automatically after the five-second check. Send `s` to stop early. Watch for the raw NTC voltage to fall and the reference probe to show a rise during or just after the check. A small pad may show only a small change in this time. A measurement from this check does not establish calibration, temperature regulation or suitability for body contact.
+
+## Combined-load check
+
+Complete the individual motor and heater checks first. Verify both loads are rated for the shared driver voltage and that the current-limited bench supply, wiring and carrier can support their combined current. Disconnect the ESP32-to-driver 5 V jumper. Use USB for the ESP32, bench power for the driver, and join their grounds. Do not use battery power for this initial check.
+
+Send `c` once. The motor runs for five seconds, with a 250 ms startup pulse followed by 80% duty. Heat starts after 500 ms and is powered for up to 2.5 seconds total during the overlapping test. Both stop on timeout, `s`, serial disconnect when detected, or an NTC fault. Watch the driver rail and supply current, motor behavior, pad temperature and ESP32 resets. If the motor stalls, the rail sags substantially or the controller resets, use the physical disconnect. This command checks overlap after motor startup and does not test simultaneous startup, continuous operation or portability.
 
 ## Calibrate before enabling closed-loop heat
 
@@ -46,4 +53,4 @@ Record the starting temperature and NTC voltage, then send `b` once. The heater 
 
 The serial report includes elapsed milliseconds, raw voltage, resistance, temperature estimate or calibrated result, pad setpoint, heater output state, motor duty and faults. Heat has a 2-second control window with at most 1 second on, a 0.75 °C restart margin, a 41 °C software trip, and a 90-second session timeout. These are conservative bench commissioning settings, not measured limits for skin use. If the pad cannot reach a target within the session, check the setup and current budget before changing duty or timeout.
 
-Serial disconnect stops an active session when detected by USB CDC. Reconnection does not restart outputs. There is no BLE, simultaneous-load mode, on-body validation or mobile integration in this sketch.
+Serial disconnect stops an active session when detected by USB CDC. Reconnection does not restart outputs. Combined operation is limited to the short bench diagnostic. There is no BLE, on-body validation or mobile integration in this sketch.

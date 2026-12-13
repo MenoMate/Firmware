@@ -31,6 +31,7 @@ constexpr uint32_t heatSessionMs = 90000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
+constexpr uint32_t combinedHeaterDelayMs = 500;
 constexpr uint32_t pulsePeriodMs = 800;
 constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
@@ -42,12 +43,12 @@ constexpr uint8_t waveFloors[] = {204, 217, 230};   // 80%, 85%, 90%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
-enum class Mode { Off, Heat, HeatProbe, Steady, Wave, Pulse, Grain, MotorTest };
+enum class Mode { Off, Heat, HeatProbe, CombinedProbe, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
 
 bool isHeatingMode() {
-  return mode == Mode::Heat || mode == Mode::HeatProbe;
+  return mode == Mode::Heat || mode == Mode::HeatProbe || mode == Mode::CombinedProbe;
 }
 
 const char* heatFault = nullptr;
@@ -135,6 +136,7 @@ const char* modeName() {
     case Mode::Off: return "off";
     case Mode::Heat: return "heat";
     case Mode::HeatProbe: return "heat probe";
+    case Mode::CombinedProbe: return "combined probe";
     case Mode::Steady: return "steady";
     case Mode::Wave: return "wave";
     case Mode::Pulse: return "pulse";
@@ -183,11 +185,17 @@ void startHeat(uint8_t level, uint32_t now) {
   report("Heat target %.1f C for up to 90 seconds\n", targetC);
 }
 
-void startHeatProbe(uint32_t now) {
+void startHeatProbe(uint32_t now, bool combined) {
+  if (combined && !motorReady) {
+    report("Combined check unavailable: motor PWM fault.\n");
+    return;
+  }
   if (!canStartHeat(now, false)) return;
-  sessionStarted = windowStarted = now;
-  mode = Mode::HeatProbe;
-  report("Off-body heat probe: 5 seconds, up to 3 seconds powered.\n");
+  sessionStarted = now;
+  windowStarted = now + (combined ? combinedHeaterDelayMs : 0);
+  mode = combined ? Mode::CombinedProbe : Mode::HeatProbe;
+  report(combined ? "Combined check: 5 seconds. Heater starts after 500 ms.\n"
+                  : "Off-body heat probe: 5 seconds, up to 3 seconds powered.\n");
 }
 
 void updateHeat(uint32_t now) {
@@ -199,10 +207,21 @@ void updateHeat(uint32_t now) {
     tripHeat("Overtemperature");
     return;
   }
-  const bool isProbe = mode == Mode::HeatProbe;
-  if (now - sessionStarted >= (isProbe ? heatProbeMs : heatSessionMs)) {
-    stopOutputs(isProbe ? "Heat probe ended" : "Heat session ended");
+  const bool combined = mode == Mode::CombinedProbe;
+  const bool isProbe = mode != Mode::Heat;
+  const uint32_t elapsed = now - sessionStarted;
+  if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
+    stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
     return;
+  }
+  if (combined) {
+    // Start and settle the motor before adding the heater load.
+    const uint8_t duty = elapsed < motorKickMs ? 255 : motorLevels[0];
+    if (!setMotorDuty(duty)) {
+      stopOutputs("Combined check stopped: motor PWM fault");
+      return;
+    }
+    if (elapsed < combinedHeaterDelayMs) return;
   }
 
   if (!isProbe) {
@@ -261,7 +280,7 @@ void handleCommand(int command, uint32_t now) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "b heat probe | h/j/k heat 35/37/39 C | s stop | n status | r clear fault\n");
+           "b heat probe | c combined probe | h/j/k heat 35/37/39 C | s stop | n status | r clear fault\n");
   } else if (command == 'n') {
     reportStatus();
   } else if (command == '+' || command == '-') {
@@ -277,8 +296,8 @@ void handleCommand(int command, uint32_t now) {
     } else {
       report("Heat fault cannot be cleared. Check sensor and let pad cool.\n");
     }
-  } else if (mode == Mode::Off && command == 'b') {
-    startHeatProbe(now);
+  } else if (mode == Mode::Off && (command == 'b' || command == 'c')) {
+    startHeatProbe(now, command == 'c');
   } else if (mode == Mode::Off && (command == 'h' || command == 'j' || command == 'k')) {
     startHeat(command == 'h' ? 0 : command == 'j' ? 1 : 2, now);
   } else if (mode == Mode::Off && command == 't') {
