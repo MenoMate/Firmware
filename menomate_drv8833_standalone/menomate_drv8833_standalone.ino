@@ -29,13 +29,16 @@ constexpr uint32_t heatCycleMs = 2000;
 constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
 constexpr uint32_t heatSessionMs = 90000;
 constexpr uint32_t motorSessionMs = 5000;
+constexpr uint32_t motorKickMs = 250;
+constexpr uint32_t pulsePeriodMs = 800;
+constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {102, 153, 204};  // 40%, 60%, 80%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
-enum class Mode { Off, Heat, Steady, Wave, Pulse, Grain };
+enum class Mode { Off, Heat, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
 const char* heatFault = nullptr;
@@ -126,6 +129,7 @@ const char* modeName() {
     case Mode::Wave: return "wave";
     case Mode::Pulse: return "pulse";
     case Mode::Grain: return "grain";
+    case Mode::MotorTest: return "motor test";
   }
   return "unknown";
 }
@@ -187,18 +191,31 @@ void updateHeat(uint32_t now) {
 
 void updateMotor(uint32_t now) {
   const uint32_t elapsed = now - sessionStarted;
+  if (mode == Mode::MotorTest) {
+    if (elapsed >= motorKickMs) {
+      stopOutputs("Motor diagnostic ended");
+    } else if (!setMotorDuty(255)) {
+      stopOutputs("Motor PWM fault");
+    }
+    return;
+  }
   if (elapsed >= motorSessionMs) {
     stopOutputs("Motor session ended");
     return;
   }
 
   uint8_t duty = motorLevels[motorLevel];
-  if (mode == Mode::Wave) {
+  if (mode == Mode::Pulse) {
+    const uint32_t pulseAge = elapsed % pulsePeriodMs;
+    if (pulseAge >= pulseOnMs) duty = 0;
+    else if (pulseAge < motorKickMs) duty = 255;
+  } else if (elapsed < motorKickMs) {
+    // Match the brief full-duty pulse that can start the motor from rest.
+    duty = 255;
+  } else if (mode == Mode::Wave) {
     const uint32_t step = elapsed % 1600;
     const uint32_t ramp = step < 800 ? step : 1600 - step;
     duty = duty * (50 + ramp * 50 / 800) / 100;
-  } else if (mode == Mode::Pulse) {
-    if (elapsed % 800 >= 400) duty = 0;
   } else if (mode == Mode::Grain) {
     duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
   }
@@ -209,7 +226,7 @@ void handleCommand(int command, uint32_t now) {
   if (command == 's') {
     stopOutputs("Manual stop");
   } else if (command == '?') {
-    report("m steady | w wave | p pulse | g grain | +/- motor level | "
+    report("m steady | w wave | p pulse | g grain | t 250 ms test | +/- motor level | "
            "h/j/k heat 35/37/39 C | s stop | n status | r clear heat fault\n");
   } else if (command == 'n') {
     reportStatus();
@@ -227,6 +244,14 @@ void handleCommand(int command, uint32_t now) {
     }
   } else if (mode == Mode::Off && (command == 'h' || command == 'j' || command == 'k')) {
     startHeat(command == 'h' ? 0 : command == 'j' ? 1 : 2, now);
+  } else if (mode == Mode::Off && command == 't') {
+    if (!motorReady) {
+      report("Motor PWM unavailable.\n");
+      return;
+    }
+    sessionStarted = now;
+    mode = Mode::MotorTest;
+    report("Motor diagnostic: 100%% duty for 250 ms\n");
   } else if (mode == Mode::Off &&
       (command == 'm' || command == 'w' || command == 'p' || command == 'g')) {
     if (!motorReady) {
