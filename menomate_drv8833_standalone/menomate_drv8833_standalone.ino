@@ -18,7 +18,7 @@ constexpr float fixedOhms = 1920.0f;
 constexpr float ntcOhmsAt25C = 2200.0f;
 constexpr float betaKelvin = 3950.0f;
 constexpr bool ntcCalibrated = false;
-constexpr bool cutoffVerified = false;
+constexpr bool cutoffVerified = true;
 
 // Off-body commissioning values. Temperatures are at the NTC on the pad.
 constexpr float heatSetpointsC[] = {35.0f, 37.0f, 39.0f};
