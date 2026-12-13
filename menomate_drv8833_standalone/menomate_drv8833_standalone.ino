@@ -34,7 +34,7 @@ constexpr uint32_t pulsePeriodMs = 800;
 constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint32_t sensorStaleMs = 350;
-constexpr uint8_t motorLevels[] = {102, 153, 204};  // 40%, 60%, 80%.
+constexpr uint8_t motorLevels[] = {204, 230, 255};  // 80%, 90%, 100%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
@@ -46,7 +46,7 @@ bool motorReady = false;
 bool heaterOn = false;
 bool heatDemand = false;
 uint8_t motorDuty = 0;
-uint8_t motorLevel = 1;
+uint8_t motorLevel = 0;  // Start at the 80% duty verified on the bench motor.
 uint32_t sessionStarted = 0;
 uint32_t windowStarted = 0;
 uint32_t lastSample = 0;
@@ -233,7 +233,8 @@ void handleCommand(int command, uint32_t now) {
   } else if (command == '+' || command == '-') {
     if (command == '+' && motorLevel < 2) ++motorLevel;
     if (command == '-' && motorLevel > 0) --motorLevel;
-    report("Motor level %u/3\n", static_cast<unsigned>(motorLevel + 1));
+    report("Motor level %u/3 | steady duty %u%%\n", static_cast<unsigned>(motorLevel + 1),
+           static_cast<unsigned>((motorLevels[motorLevel] * 100 + 127) / 255));
   } else if (command == 'r' && mode == Mode::Off) {
     if (sensorValid && temperatureC <= heatResetC &&
         now - lastSample <= sensorStaleMs) {

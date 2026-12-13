@@ -21,12 +21,14 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `n` | Show sensor voltage, resistance, temperature, output state and fault |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
-| `+` / `-` | Raise or lower vibration level. The steady duty values are 40%, 60% and 80%. Patterns vary duty around or below the selected level. |
+| `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. The sketch starts at 80%, which sustained a five-second run on the bench. Patterns can briefly drive below the steady duty or switch off. |
 | `h` / `j` / `k` | Heat at 35 / 37 / 39 °C pad setpoint for up to 90 seconds, once unlocked |
 | `s` | Stop both outputs |
 | `r` | Clear a latched heat fault after inspection, with a valid reading at or below 38 °C. Outputs stay off until a fresh start command. |
 
 The driver receives 20 kHz motor PWM. Each vibration session starts with 250 ms at full duty, then follows the selected intensity and pattern. Pulse mode repeats that brief startup command after each off interval. For these bench tests the firmware runs one actuator at a time. Commands received during an active session do not queue another session. If the motor will not move, use `t` to try the startup pulse alone, with the heater disconnected. If `t` runs but the motor remains still, check VCC under load, the J1/EEP enable, and the connections from GPIO 5 to IN3 and from OUT3/OUT4 to the motor. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
+
+Confirm five-second operation at 90% and 100% under the verified voltage and current limit before using those settings. The observed 40% and 60% steady settings did not reliably sustain useful vibration on this motor.
 
 ## Calibrate before enabling heat
 
