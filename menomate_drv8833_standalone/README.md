@@ -44,6 +44,8 @@ Complete the individual motor and heater checks first. Verify both loads are rat
 
 Send `c` once. The motor runs for five seconds, with a 250 ms startup pulse followed by 80% duty. Heat starts after 500 ms and is powered for up to 2.5 seconds total during the overlapping test. Both stop on timeout, `s`, serial disconnect when detected, or an NTC fault. Watch the driver rail and supply current, motor behavior, pad temperature and ESP32 resets. If the motor stalls, the rail sags substantially or the controller resets, use the physical disconnect. This command checks overlap after motor startup and does not test simultaneous startup, continuous operation or portability.
 
+**Bench observation.** The operator reported that the heater and motor ran together during the short check. The vibration felt slightly uneven while both were active. Driver voltage and current were not logged, so the cause of the variation, battery performance, and longer combined operation remain unverified.
+
 ## Calibrate before enabling closed-loop heat
 
 1. Measure actual divider supply voltage and enter it as `dividerMv`. Enter the measured fixed resistance as `fixedOhms`.
