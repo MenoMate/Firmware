@@ -28,6 +28,7 @@ constexpr float heatResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 2000;
 constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
 constexpr uint32_t heatSessionMs = 90000;
+constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
 constexpr uint32_t pulsePeriodMs = 800;
@@ -41,9 +42,14 @@ constexpr uint8_t waveFloors[] = {204, 217, 230};   // 80%, 85%, 90%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
-enum class Mode { Off, Heat, Steady, Wave, Pulse, Grain, MotorTest };
+enum class Mode { Off, Heat, HeatProbe, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
+
+bool isHeatingMode() {
+  return mode == Mode::Heat || mode == Mode::HeatProbe;
+}
+
 const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
@@ -128,6 +134,7 @@ const char* modeName() {
   switch (mode) {
     case Mode::Off: return "off";
     case Mode::Heat: return "heat";
+    case Mode::HeatProbe: return "heat probe";
     case Mode::Steady: return "steady";
     case Mode::Wave: return "wave";
     case Mode::Pulse: return "pulse";
@@ -139,7 +146,7 @@ const char* modeName() {
 
 void reportStatus() {
   report("%lu ms | %s | %.0f mV | %.0f ohm | %s %.2f C | target %.1f C | "
-         "heater %s | motor %u/255 | heat lock %s | fault %s\n",
+         "heater %s | motor %u/255 | closed-loop lock %s | fault %s\n",
          static_cast<unsigned long>(millis()), modeName(), sensorMv, resistanceOhms,
          ntcCalibrated ? "calibrated" : "estimated", temperatureC, targetC,
          heaterOn ? "on" : "off", static_cast<unsigned>(motorDuty),
@@ -147,24 +154,40 @@ void reportStatus() {
          heatFault ? heatFault : sensorValid ? "none" : "invalid NTC");
 }
 
-void startHeat(uint8_t level, uint32_t now) {
-  if (!ntcCalibrated || !cutoffVerified) {
-    report("Heat locked. Set measured NTC values and verify the independent cutoff.\n");
-    return;
+bool canStartHeat(uint32_t now, bool closedLoop) {
+  if (!cutoffVerified) {
+    report("Heat locked. Verify the installed independent cutoff.\n");
+    return false;
+  }
+  if (closedLoop && !ntcCalibrated) {
+    report("Closed-loop heat locked. Calibrate the NTC first.\n");
+    return false;
   }
   if (heatFault) {
     report("Heat fault latched. Inspect, let the pad cool, then send r.\n");
-    return;
+    return false;
   }
   if (!sensorValid || now - lastSample > sensorStaleMs || temperatureC >= heatTripC) {
     tripHeat("Heat start blocked by temperature or sensor");
-    return;
+    return false;
   }
+  return true;
+}
+
+void startHeat(uint8_t level, uint32_t now) {
+  if (!canStartHeat(now, true)) return;
   targetC = heatSetpointsC[level];
   sessionStarted = windowStarted = now;
   heatDemand = false;
   mode = Mode::Heat;
   report("Heat target %.1f C for up to 90 seconds\n", targetC);
+}
+
+void startHeatProbe(uint32_t now) {
+  if (!canStartHeat(now, false)) return;
+  sessionStarted = windowStarted = now;
+  mode = Mode::HeatProbe;
+  report("Off-body heat probe: 5 seconds, up to 3 seconds powered.\n");
 }
 
 void updateHeat(uint32_t now) {
@@ -176,16 +199,19 @@ void updateHeat(uint32_t now) {
     tripHeat("Overtemperature");
     return;
   }
-  if (now - sessionStarted >= heatSessionMs) {
-    stopOutputs("Heat session ended");
+  const bool isProbe = mode == Mode::HeatProbe;
+  if (now - sessionStarted >= (isProbe ? heatProbeMs : heatSessionMs)) {
+    stopOutputs(isProbe ? "Heat probe ended" : "Heat session ended");
     return;
   }
 
-  if (temperatureC >= targetC) heatDemand = false;
-  if (temperatureC <= targetC - heatResumeMarginC) heatDemand = true;
+  if (!isProbe) {
+    if (temperatureC >= targetC) heatDemand = false;
+    if (temperatureC <= targetC - heatResumeMarginC) heatDemand = true;
+  }
   const uint32_t overdue = now - windowStarted;
   if (overdue >= heatCycleMs) windowStarted += overdue / heatCycleMs * heatCycleMs;
-  const bool shouldHeat = heatDemand && now - windowStarted < heatMaxOnMs;
+  const bool shouldHeat = (isProbe || heatDemand) && now - windowStarted < heatMaxOnMs;
   if (shouldHeat != heaterOn) {
     digitalWrite(heaterPin, shouldHeat ? HIGH : LOW);
     heaterOn = shouldHeat;
@@ -234,8 +260,8 @@ void handleCommand(int command, uint32_t now) {
   if (command == 's') {
     stopOutputs("Manual stop");
   } else if (command == '?') {
-    report("m steady | w wave | p pulse | g grain | t 250 ms test | +/- motor level | "
-           "h/j/k heat 35/37/39 C | s stop | n status | r clear heat fault\n");
+    report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
+           "b heat probe | h/j/k heat 35/37/39 C | s stop | n status | r clear fault\n");
   } else if (command == 'n') {
     reportStatus();
   } else if (command == '+' || command == '-') {
@@ -251,6 +277,8 @@ void handleCommand(int command, uint32_t now) {
     } else {
       report("Heat fault cannot be cleared. Check sensor and let pad cool.\n");
     }
+  } else if (mode == Mode::Off && command == 'b') {
+    startHeatProbe(now);
   } else if (mode == Mode::Off && (command == 'h' || command == 'j' || command == 'k')) {
     startHeat(command == 'h' ? 0 : command == 'j' ? 1 : 2, now);
   } else if (mode == Mode::Off && command == 't') {
@@ -300,13 +328,13 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   if (!Serial && mode != Mode::Off) stopOutputs("USB serial disconnected");
-  if (mode == Mode::Heat && now - lastSample > sensorStaleMs) {
+  if (isHeatingMode() && now - lastSample > sensorStaleMs) {
     tripHeat("NTC sample expired");
   }
   if (now - lastSample >= sampleIntervalMs) sampleNtc();
 
   now = millis();
-  if (mode == Mode::Heat) updateHeat(now);
+  if (isHeatingMode()) updateHeat(now);
   else if (mode != Mode::Off) updateMotor(now);
 
   if (Serial && Serial.available()) handleCommand(Serial.read(), millis());

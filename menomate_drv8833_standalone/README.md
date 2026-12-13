@@ -22,6 +22,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
+| `b` | Off-body heater check for five seconds after the independent cutoff is verified. Powers the pad for up to three one-second bursts. |
 | `h` / `j` / `k` | Heat at 35 / 37 / 39 °C pad setpoint for up to 90 seconds, once unlocked |
 | `s` | Stop both outputs |
 | `r` | Clear a latched heat fault after inspection, with a valid reading at or below 38 °C. Outputs stay off until a fresh start command. |
@@ -30,7 +31,13 @@ The driver receives 20 kHz motor PWM. Each vibration session starts at full duty
 
 Confirm five-second operation at 90% and 100% under the verified voltage and current limit before using those settings. The observed 40% and 60% steady settings did not reliably sustain useful vibration on this motor.
 
-## Calibrate before enabling heat
+## Off-body check before calibration
+
+Verify the heater's rated voltage, current-limited supply and installed independent cutoff first. Set `cutoffVerified = true`, leave `ntcCalibrated = false`, and upload the sketch. Place the pad unfolded on a heat-resistant bench surface and keep the motor disconnected. Secure the NTC and a separate contact probe to the pad. Keep the physical power disconnect accessible.
+
+Record the starting temperature and NTC voltage, then send `b` once. The heater turns off automatically after the five-second check. Send `s` to stop early. Watch for the raw NTC voltage to fall and the reference probe to show a rise during or just after the check. A small pad may show only a small change in this time. A measurement from this check does not establish calibration, temperature regulation or suitability for body contact.
+
+## Calibrate before enabling closed-loop heat
 
 1. Measure actual divider supply voltage and enter it as `dividerMv`. Enter the measured fixed resistance as `fixedOhms`.
 2. Put the original NTC and a calibrated contact reference next to each other on a stable surface. Record reference temperature and the NTC's printed resistance at two temperatures spanning the intended range. Use a third point to check the result. Compare after the readings have settled. The initial temperature estimate uses a provisional beta of 3950 K.
