@@ -32,9 +32,12 @@ constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
 constexpr uint32_t pulsePeriodMs = 800;
 constexpr uint32_t pulseOnMs = 400;
+constexpr uint32_t waveFadeMs = 500;
+constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {204, 230, 255};  // 80%, 90%, 100%.
+constexpr uint8_t waveFloors[] = {204, 217, 230};   // 80%, 85%, 90%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
@@ -209,13 +212,18 @@ void updateMotor(uint32_t now) {
     const uint32_t pulseAge = elapsed % pulsePeriodMs;
     if (pulseAge >= pulseOnMs) duty = 0;
     else if (pulseAge < motorKickMs) duty = 255;
+  } else if (mode == Mode::Wave) {
+    // Every wave starts at the same crest and stays above the proven steady floor.
+    const uint32_t waveAge = elapsed % waveCycleMs;
+    duty = 255;
+    if (waveAge >= motorKickMs) {
+      const uint32_t sinceCrest = waveAge - motorKickMs;
+      const uint32_t fall = sinceCrest < waveFadeMs ? sinceCrest : 2 * waveFadeMs - sinceCrest;
+      duty = 255 - (255 - waveFloors[motorLevel]) * fall / waveFadeMs;
+    }
   } else if (elapsed < motorKickMs) {
     // Match the brief full-duty pulse that can start the motor from rest.
     duty = 255;
-  } else if (mode == Mode::Wave) {
-    const uint32_t step = elapsed % 1600;
-    const uint32_t ramp = step < 800 ? step : 1600 - step;
-    duty = duty * (50 + ramp * 50 / 800) / 100;
   } else if (mode == Mode::Grain) {
     duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
   }
