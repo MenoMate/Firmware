@@ -1,0 +1,284 @@
+// Arduino-ESP32 3.x, ESP32-C3, USB CDC On Boot enabled.
+// Off-body bench use with a current-limited actuator supply.
+#include <Arduino.h>
+#include <math.h>
+#include <stdarg.h>
+
+#if !ARDUINO_USB_CDC_ON_BOOT || ARDUINO_USB_MODE != 1
+#error "Use ESP32C3 Dev Module with USB CDC On Boot enabled."
+#endif
+
+constexpr int heaterPin = 4;  // IN1. IN2 is grounded.
+constexpr int motorPin = 5;   // IN3. IN4 is grounded.
+constexpr int ntcPin = 0;
+
+// Update these from the reference measurements before enabling powered heat.
+constexpr float dividerMv = 3300.0f;
+constexpr float fixedOhms = 1920.0f;
+constexpr float ntcOhmsAt25C = 2200.0f;
+constexpr float betaKelvin = 3950.0f;
+constexpr bool ntcCalibrated = false;
+constexpr bool cutoffVerified = false;
+
+// Off-body commissioning values. Temperatures are at the NTC on the pad.
+constexpr float heatSetpointsC[] = {35.0f, 37.0f, 39.0f};
+constexpr float heatTripC = 41.0f;
+constexpr float heatResetC = 38.0f;
+constexpr float heatResumeMarginC = 0.75f;
+constexpr uint32_t heatCycleMs = 2000;
+constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
+constexpr uint32_t heatSessionMs = 90000;
+constexpr uint32_t motorSessionMs = 5000;
+constexpr uint32_t sampleIntervalMs = 100;
+constexpr uint32_t sensorStaleMs = 350;
+constexpr uint8_t motorLevels[] = {102, 153, 204};  // 40%, 60%, 80%.
+// Short duty steps give the grain pattern a repeating uneven texture.
+constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
+
+enum class Mode { Off, Heat, Steady, Wave, Pulse, Grain };
+
+Mode mode = Mode::Off;
+const char* heatFault = nullptr;
+bool motorReady = false;
+bool heaterOn = false;
+bool heatDemand = false;
+uint8_t motorDuty = 0;
+uint8_t motorLevel = 1;
+uint32_t sessionStarted = 0;
+uint32_t windowStarted = 0;
+uint32_t lastSample = 0;
+uint32_t lastReport = 0;
+float targetC = 0.0f;
+float sensorMv = NAN;
+float resistanceOhms = NAN;
+float temperatureC = NAN;
+bool sensorValid = false;
+
+// Send whole, short messages only when the USB buffer has room.
+void report(const char* format, ...) {
+  if (!Serial) return;
+  char line[240];
+  va_list args;
+  va_start(args, format);
+  int length = vsnprintf(line, sizeof(line), format, args);
+  va_end(args);
+  if (length > 0 && length < static_cast<int>(sizeof(line)) &&
+      Serial.availableForWrite() >= length) {
+    Serial.write(reinterpret_cast<const uint8_t*>(line), length);
+  }
+}
+
+bool setMotorDuty(uint8_t duty) {
+  if (!motorReady) return duty == 0;
+  if (motorDuty == duty) return true;
+  if (!ledcWrite(motorPin, duty)) {
+    ledcDetach(motorPin);
+    pinMode(motorPin, OUTPUT);
+    digitalWrite(motorPin, LOW);
+    motorReady = false;
+    motorDuty = 0;
+    return false;
+  }
+  motorDuty = duty;
+  return true;
+}
+
+void stopOutputs(const char* reason) {
+  digitalWrite(heaterPin, LOW);
+  heaterOn = false;
+  heatDemand = false;
+  bool motorStopped = setMotorDuty(0);
+  mode = Mode::Off;
+  targetC = 0.0f;
+  report("OFF | %s%s\n", reason, motorStopped ? "" : " | PWM fault");
+}
+
+void tripHeat(const char* reason) {
+  heatFault = reason;
+  stopOutputs(reason);
+}
+
+void sampleNtc() {
+  // Check individual samples so averaging cannot hide a rail reading.
+  uint32_t sum = 0;
+  bool valid = true;
+  for (int i = 0; i < 8; ++i) {
+    uint32_t mv = analogReadMilliVolts(ntcPin);
+    sum += mv;
+    if (mv < 100 || mv >= 2450 || mv >= dividerMv) valid = false;
+  }
+
+  sensorMv = sum / 8.0f;
+  resistanceOhms = valid ? fixedOhms * sensorMv / (dividerMv - sensorMv) : NAN;
+  temperatureC = valid
+      ? 1.0f / (1.0f / 298.15f + logf(resistanceOhms / ntcOhmsAt25C) / betaKelvin) - 273.15f
+      : NAN;
+  sensorValid = valid && isfinite(temperatureC) &&
+      temperatureC >= 5.0f && temperatureC <= 80.0f;
+  lastSample = millis();
+}
+
+const char* modeName() {
+  switch (mode) {
+    case Mode::Off: return "off";
+    case Mode::Heat: return "heat";
+    case Mode::Steady: return "steady";
+    case Mode::Wave: return "wave";
+    case Mode::Pulse: return "pulse";
+    case Mode::Grain: return "grain";
+  }
+  return "unknown";
+}
+
+void reportStatus() {
+  report("%lu ms | %s | %.0f mV | %.0f ohm | %s %.2f C | target %.1f C | "
+         "heater %s | motor %u/255 | heat lock %s | fault %s\n",
+         static_cast<unsigned long>(millis()), modeName(), sensorMv, resistanceOhms,
+         ntcCalibrated ? "calibrated" : "estimated", temperatureC, targetC,
+         heaterOn ? "on" : "off", static_cast<unsigned>(motorDuty),
+         ntcCalibrated && cutoffVerified ? "clear" : "locked",
+         heatFault ? heatFault : sensorValid ? "none" : "invalid NTC");
+}
+
+void startHeat(uint8_t level, uint32_t now) {
+  if (!ntcCalibrated || !cutoffVerified) {
+    report("Heat locked. Set measured NTC values and verify the independent cutoff.\n");
+    return;
+  }
+  if (heatFault) {
+    report("Heat fault latched. Inspect, let the pad cool, then send r.\n");
+    return;
+  }
+  if (!sensorValid || now - lastSample > sensorStaleMs || temperatureC >= heatTripC) {
+    tripHeat("Heat start blocked by temperature or sensor");
+    return;
+  }
+  targetC = heatSetpointsC[level];
+  sessionStarted = windowStarted = now;
+  heatDemand = false;
+  mode = Mode::Heat;
+  report("Heat target %.1f C for up to 90 seconds\n", targetC);
+}
+
+void updateHeat(uint32_t now) {
+  if (!sensorValid || now - lastSample > sensorStaleMs) {
+    tripHeat("NTC invalid or stale");
+    return;
+  }
+  if (temperatureC >= heatTripC) {
+    tripHeat("Overtemperature");
+    return;
+  }
+  if (now - sessionStarted >= heatSessionMs) {
+    stopOutputs("Heat session ended");
+    return;
+  }
+
+  if (temperatureC >= targetC) heatDemand = false;
+  if (temperatureC <= targetC - heatResumeMarginC) heatDemand = true;
+  const uint32_t overdue = now - windowStarted;
+  if (overdue >= heatCycleMs) windowStarted += overdue / heatCycleMs * heatCycleMs;
+  const bool shouldHeat = heatDemand && now - windowStarted < heatMaxOnMs;
+  if (shouldHeat != heaterOn) {
+    digitalWrite(heaterPin, shouldHeat ? HIGH : LOW);
+    heaterOn = shouldHeat;
+  }
+}
+
+void updateMotor(uint32_t now) {
+  const uint32_t elapsed = now - sessionStarted;
+  if (elapsed >= motorSessionMs) {
+    stopOutputs("Motor session ended");
+    return;
+  }
+
+  uint8_t duty = motorLevels[motorLevel];
+  if (mode == Mode::Wave) {
+    const uint32_t step = elapsed % 1600;
+    const uint32_t ramp = step < 800 ? step : 1600 - step;
+    duty = duty * (50 + ramp * 50 / 800) / 100;
+  } else if (mode == Mode::Pulse) {
+    if (elapsed % 800 >= 400) duty = 0;
+  } else if (mode == Mode::Grain) {
+    duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
+  }
+  if (!setMotorDuty(duty)) stopOutputs("Motor PWM fault");
+}
+
+void handleCommand(int command, uint32_t now) {
+  if (command == 's') {
+    stopOutputs("Manual stop");
+  } else if (command == '?') {
+    report("m steady | w wave | p pulse | g grain | +/- motor level | "
+           "h/j/k heat 35/37/39 C | s stop | n status | r clear heat fault\n");
+  } else if (command == 'n') {
+    reportStatus();
+  } else if (command == '+' || command == '-') {
+    if (command == '+' && motorLevel < 2) ++motorLevel;
+    if (command == '-' && motorLevel > 0) --motorLevel;
+    report("Motor level %u/3\n", static_cast<unsigned>(motorLevel + 1));
+  } else if (command == 'r' && mode == Mode::Off) {
+    if (sensorValid && temperatureC <= heatResetC &&
+        now - lastSample <= sensorStaleMs) {
+      heatFault = nullptr;
+      report("Heat fault cleared. Outputs remain off.\n");
+    } else {
+      report("Heat fault cannot be cleared. Check sensor and let pad cool.\n");
+    }
+  } else if (mode == Mode::Off && (command == 'h' || command == 'j' || command == 'k')) {
+    startHeat(command == 'h' ? 0 : command == 'j' ? 1 : 2, now);
+  } else if (mode == Mode::Off &&
+      (command == 'm' || command == 'w' || command == 'p' || command == 'g')) {
+    if (!motorReady) {
+      report("Motor PWM unavailable.\n");
+      return;
+    }
+    sessionStarted = now;
+    switch (command) {
+      case 'm': mode = Mode::Steady; break;
+      case 'w': mode = Mode::Wave; break;
+      case 'p': mode = Mode::Pulse; break;
+      case 'g': mode = Mode::Grain; break;
+    }
+    report("Motor %s for 5 seconds\n", modeName());
+  }
+}
+
+void setup() {
+  pinMode(heaterPin, OUTPUT);
+  digitalWrite(heaterPin, LOW);
+  pinMode(motorPin, OUTPUT);
+  digitalWrite(motorPin, LOW);
+
+  motorReady = ledcAttach(motorPin, 20000, 8);
+  if (motorReady && !ledcWrite(motorPin, 0)) {
+    ledcDetach(motorPin);
+    pinMode(motorPin, OUTPUT);
+    digitalWrite(motorPin, LOW);
+    motorReady = false;
+  }
+  analogSetPinAttenuation(ntcPin, ADC_11db);
+  Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);
+  sampleNtc();
+}
+
+void loop() {
+  uint32_t now = millis();
+  if (!Serial && mode != Mode::Off) stopOutputs("USB serial disconnected");
+  if (mode == Mode::Heat && now - lastSample > sensorStaleMs) {
+    tripHeat("NTC sample expired");
+  }
+  if (now - lastSample >= sampleIntervalMs) sampleNtc();
+
+  now = millis();
+  if (mode == Mode::Heat) updateHeat(now);
+  else if (mode != Mode::Off) updateMotor(now);
+
+  if (Serial && Serial.available()) handleCommand(Serial.read(), millis());
+  if (now - lastReport >= 1000) {
+    lastReport = now;
+    reportStatus();
+  }
+  delay(1);
+}

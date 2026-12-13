@@ -1,0 +1,39 @@
+# MenoMate standalone bench firmware
+
+Open `menomate_drv8833_standalone.ino` in Arduino IDE. Use **ESP32C3 Dev Module**, Arduino-ESP32 **3.x**, **USB CDC On Boot enabled**, and **115200 baud**. Serial Monitor accepts one lowercase command at a time. Any line-ending setting works. No wireless connection is needed.
+
+## Bench wiring
+
+| ESP32-C3 | Connection |
+|---|---|
+| GPIO 0 | Junction between the measured 1.92 kΩ upper divider resistor and the 222 NTC lower leg. The 104 capacitor stays across GPIO 0 and GND. |
+| GPIO 4 | DRV8833 IN1. IN2 to GND. |
+| GPIO 5 | DRV8833 IN3. IN4 to GND. |
+| GND | Driver GND and actuator supply return. |
+
+Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in series across OUT1 and OUT2. Keep the pad disconnected while calibrating. Use USB for the controller and a separate current-limited supply for the actuators at their verified voltage. The two driver channels share the same driver supply. Verify the supply and load current limits before assembly. Check that both outputs stay off through power-up and reset before attaching the heater. Software configures the GPIOs only after boot.
+
+## Commands
+
+| Key | Behavior |
+|---|---|
+| `?` | List commands |
+| `n` | Show sensor voltage, resistance, temperature, output state and fault |
+| `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
+| `+` / `-` | Raise or lower vibration level. The steady duty values are 40%, 60% and 80%. Patterns vary duty around or below the selected level. |
+| `h` / `j` / `k` | Heat at 35 / 37 / 39 °C pad setpoint for up to 90 seconds, once unlocked |
+| `s` | Stop both outputs |
+| `r` | Clear a latched heat fault after inspection, with a valid reading at or below 38 °C. Outputs stay off until a fresh start command. |
+
+The driver receives 20 kHz motor PWM. For these bench tests the firmware runs one actuator at a time. Commands received during an active session do not queue another session. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
+
+## Calibrate before enabling heat
+
+1. Measure actual divider supply voltage and enter it as `dividerMv`. Enter the measured fixed resistance as `fixedOhms`.
+2. Put the original NTC and a calibrated contact reference next to each other on a stable surface. Record reference temperature and the NTC's printed resistance at two temperatures spanning the intended range. Use a third point to check the result. Compare after the readings have settled. The initial temperature estimate uses a provisional beta of 3950 K.
+3. With absolute temperatures T1 and T2 in kelvin and corresponding resistances R1 and R2, calculate `betaKelvin = ln(R1/R2) / (1/T1 - 1/T2)`. Calculate `ntcOhmsAt25C = R1 * exp(-betaKelvin * (1/T1 - 1/298.15))`. Enter both calibrated values and verify the displayed temperature against the independent third reading.
+4. After verifying the calibration and independently checking that the installed cutoff opens the heater circuit, set `ntcCalibrated` and `cutoffVerified` to `true` and upload again. Inspect the pad with a separate temperature probe off-body. Check idle output, stopping, sensor unplug behavior, overshoot and residual heating. Use an accessible physical power disconnect. The firmware cannot verify the cutoff or detect every thermistor contact failure.
+
+The serial report includes elapsed milliseconds, raw voltage, resistance, temperature estimate or calibrated result, pad setpoint, heater output state, motor duty and faults. Heat has a 2-second control window with at most 1 second on, a 0.75 °C restart margin, a 41 °C software trip, and a 90-second session timeout. These are conservative bench commissioning settings, not measured limits for skin use. If the pad cannot reach a target within the session, check the setup and current budget before changing duty or timeout.
+
+Serial disconnect stops an active session when detected by USB CDC. Reconnection does not restart outputs. There is no BLE, simultaneous-load mode, on-body validation or mobile integration in this sketch.
