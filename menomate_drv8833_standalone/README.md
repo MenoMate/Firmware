@@ -23,7 +23,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
 | `b` | Off-body heater check for five seconds after the independent cutoff is verified. Powers the pad for up to three one-second bursts. |
-| `a` | Off-body thermometer comparison at a 37 °C NTC target for up to 90 seconds. Requires a verified installed cutoff. Keep `ntcCalibrated = false` until the reference measurements have been fitted and checked. |
+| `a` | Off-body thermometer comparison at a 37 °C NTC target. Allows up to 90 seconds to warm up, then holds near the target for 60 seconds. Requires a verified installed cutoff. Keep `ntcCalibrated = false` until the reference measurements have been fitted and checked. |
 | `c` | Off-body combined-load check after the independent cutoff is verified. Motor runs for five seconds. The heater starts 500 ms later and pulses while the motor runs. |
 | `h` / `j` / `k` | Heat at 35 / 37 / 39 °C pad setpoint for up to 90 seconds, once unlocked |
 | `s` | Stop both outputs |
@@ -49,9 +49,9 @@ Send `c` once. The motor runs for five seconds, with a 250 ms startup pulse foll
 
 ## Calibrate before enabling closed-loop heat
 
-For an on-pad comparison, secure the NTC bead and the thermometer's contact tip next to each other on the same face of the unfolded pad. Use the same off-body setup as the heater check, with the motor disconnected. Record both readings at room temperature, then send `a`. The comparison uses the existing on/off controller and a provisional 37 °C NTC target, so watch the independent thermometer throughout. Send `s` or cut bench power if the thermometer reaches 40 °C. This is a limit for this comparison, not a skin-use temperature specification.
+For an on-pad comparison, secure the NTC bead and the thermometer's contact tip next to each other on the same face of the unfolded pad. Use the same off-body setup as the heater check, with the motor disconnected. Record both readings at room temperature if the reference covers it, then send `a`. The 60-second comparison starts when the estimated NTC temperature first reaches 37 °C. The heater continues to cycle around the target during the hold and stops automatically when the time expires. Watch the independent thermometer throughout. Send `s` or cut bench power if the thermometer reaches 40 °C. This is a limit for this comparison, not a skin-use temperature specification.
 
-Record the contact thermometer's °C, the NTC estimate in °C, and the NTC mV from the same line of the serial log when the readings have stabilized. If the probe lags, wait for readings to settle before comparing. One pair estimates a local offset. Use the room-temperature pair and a stable warm pair for the two-point fit below, then verify it independently.
+Record the contact thermometer's °C, the NTC estimate in °C, and the NTC mV from the same line of the serial log when the readings have stabilized. Take a few paired readings during the hold. One pair estimates a local offset. Use two stable pairs at different temperatures for the two-point fit below, then verify it independently.
 
 1. Measure actual divider supply voltage and enter it as `dividerMv`. Enter the measured fixed resistance as `fixedOhms`.
 2. Put the original NTC and a calibrated contact reference next to each other on a stable surface. Record reference temperature and the NTC's printed resistance at two temperatures spanning the intended range. Use a third point to check the result. Compare after the readings have settled. The initial temperature estimate uses a provisional beta of 3950 K.

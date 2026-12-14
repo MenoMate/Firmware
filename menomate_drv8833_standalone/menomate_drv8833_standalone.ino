@@ -29,6 +29,7 @@ constexpr float heatResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 2000;
 constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
 constexpr uint32_t heatSessionMs = 90000;
+constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
@@ -57,9 +58,11 @@ const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
 bool heatDemand = false;
+bool calibrationHolding = false;
 uint8_t motorDuty = 0;
 uint8_t motorLevel = 0;  // Start at the 80% duty verified on the bench motor.
 uint32_t sessionStarted = 0;
+uint32_t calibrationHoldStarted = 0;
 uint32_t windowStarted = 0;
 uint32_t lastSample = 0;
 uint32_t lastReport = 0;
@@ -102,6 +105,7 @@ void stopOutputs(const char* reason) {
   digitalWrite(heaterPin, LOW);
   heaterOn = false;
   heatDemand = false;
+  calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
   mode = Mode::Off;
   targetC = 0.0f;
@@ -137,7 +141,7 @@ const char* modeName() {
   switch (mode) {
     case Mode::Off: return "off";
     case Mode::Heat: return "heat";
-    case Mode::HeatCalibration: return "heat calibration";
+    case Mode::HeatCalibration: return calibrationHolding ? "calibration hold" : "calibration warm-up";
     case Mode::HeatProbe: return "heat probe";
     case Mode::CombinedProbe: return "combined probe";
     case Mode::Steady: return "steady";
@@ -184,6 +188,7 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
   targetC = setpointC;
   sessionStarted = windowStarted = now;
   heatDemand = false;
+  calibrationHolding = false;
   mode = calibration ? Mode::HeatCalibration : Mode::Heat;
   report(calibration ? "Calibration target %.1f C on NTC | Stop if contact probe reaches 40 C\n"
                      : "Heat target %.1f C for up to 90 seconds\n", targetC);
@@ -214,7 +219,21 @@ void updateHeat(uint32_t now) {
   const bool combined = mode == Mode::CombinedProbe;
   const bool isProbe = mode == Mode::HeatProbe || combined;
   const uint32_t elapsed = now - sessionStarted;
-  if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
+  if (mode == Mode::HeatCalibration) {
+    if (calibrationHolding) {
+      if (now - calibrationHoldStarted >= calibrationHoldMs) {
+        stopOutputs("Calibration hold complete");
+        return;
+      }
+    } else if (elapsed >= heatSessionMs) {
+      stopOutputs("Calibration warm-up timed out");
+      return;
+    } else if (temperatureC >= targetC) {
+      calibrationHolding = true;
+      calibrationHoldStarted = now;
+      report("Calibration hold started | Record paired readings for 60 seconds\n");
+    }
+  } else if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
     stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
     return;
   }
@@ -284,7 +303,8 @@ void handleCommand(int command, uint32_t now) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate 37 C | b heat probe | c combined | h/j/k heat | s stop | n status | r clear fault\n");
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | r clear fault\n",
+           calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
   } else if (command == '+' || command == '-') {
