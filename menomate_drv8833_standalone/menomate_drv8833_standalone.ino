@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include <stdarg.h>
+#include "motor_bench_ble.h"
 
 #if !ARDUINO_USB_CDC_ON_BOOT || ARDUINO_USB_MODE != 1
 #error "Use ESP32C3 Dev Module with USB CDC On Boot enabled."
@@ -48,6 +49,8 @@ constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 enum class Mode { Off, Heat, HeatCalibration, HeatProbe, CombinedProbe, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
+MotorBenchBle motorBle;
+bool motorOwnedByBle = false;
 
 bool isHeatingMode() {
   return mode == Mode::Heat || mode == Mode::HeatCalibration ||
@@ -117,6 +120,7 @@ void stopOutputs(const char* reason) {
   calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
   mode = Mode::Off;
+  motorOwnedByBle = false;
   targetC = 0.0f;
   report("OFF | %s%s\n", reason, motorStopped ? "" : " | PWM fault");
 }
@@ -309,18 +313,40 @@ void updateMotor(uint32_t now) {
   if (!setMotorDuty(duty)) stopOutputs("Motor PWM fault");
 }
 
-void handleCommand(int command, uint32_t now) {
+void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
+  if (mode != Mode::Off) return;
+  if (!motorReady) {
+    report("Motor PWM unavailable.\n");
+    return;
+  }
+  sessionStarted = now;
+  mode = pattern;
+  motorOwnedByBle = viaBle;
+  report("Motor %s for 5 seconds\n", modeName());
+}
+
+void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
   if (command == 's') {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | r clear fault\n",
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | l BLE | r clear fault\n",
            calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
   } else if (command == 'v') {
     traceNtc = !traceNtc;
     report("NTC trace %s\n", traceNtc ? "on (100 ms)" : "off (1 second)");
+  } else if (command == 'l') {
+    if (mode == Mode::Off && !bleOwnsControls && motorBle.arm()) {
+      report("BLE motor bench armed for 60 seconds. Scan in the MenoMate Device screen.\n");
+    } else {
+      report("BLE already armed, connected, or an output is active.\n");
+    }
+  } else if (bleOwnsControls) {
+    if (command != '\r' && command != '\n') {
+      report("Actuator commands are locked to the BLE motor bench. s stops outputs.\n");
+    }
   } else if (command == '+' || command == '-') {
     if (command == '+' && motorLevel < 2) ++motorLevel;
     if (command == '-' && motorLevel > 0) --motorLevel;
@@ -351,18 +377,9 @@ void handleCommand(int command, uint32_t now) {
     report("Motor diagnostic: 100%% duty for 250 ms\n");
   } else if (mode == Mode::Off &&
       (command == 'm' || command == 'w' || command == 'p' || command == 'g')) {
-    if (!motorReady) {
-      report("Motor PWM unavailable.\n");
-      return;
-    }
-    sessionStarted = now;
-    switch (command) {
-      case 'm': mode = Mode::Steady; break;
-      case 'w': mode = Mode::Wave; break;
-      case 'p': mode = Mode::Pulse; break;
-      case 'g': mode = Mode::Grain; break;
-    }
-    report("Motor %s for 5 seconds\n", modeName());
+    const Mode pattern = command == 'm' ? Mode::Steady : command == 'w' ? Mode::Wave :
+                         command == 'p' ? Mode::Pulse : Mode::Grain;
+    startVibration(pattern, now);
   }
 }
 
@@ -388,7 +405,11 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
-  if (!Serial && mode != Mode::Off) stopOutputs("USB serial disconnected");
+  const auto bleEvents = motorBle.poll(now);
+  if (bleEvents.stop || (motorOwnedByBle && !bleEvents.ownsControls)) {
+    stopOutputs("BLE stop or disconnect");
+  }
+  if (!Serial && mode != Mode::Off && !motorOwnedByBle) stopOutputs("USB serial disconnected");
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
     tripHeat("NTC sample expired");
   }
@@ -398,7 +419,23 @@ void loop() {
   if (isHeatingMode()) updateHeat(now);
   else if (mode != Mode::Off) updateMotor(now);
 
-  if (Serial && Serial.available()) handleCommand(Serial.read(), millis());
+  constexpr Mode patterns[] = {Mode::Steady, Mode::Wave, Mode::Pulse, Mode::Grain};
+  if (!bleEvents.stop && bleEvents.pattern > 0 && mode == Mode::Off) {
+    motorLevel = bleEvents.level - 1;
+    startVibration(patterns[bleEvents.pattern - 1], now, true);
+  }
+  if (Serial && Serial.available()) {
+    handleCommand(Serial.read(), millis(), bleEvents.ownsControls);
+  }
+  uint8_t activePattern = 0;
+  if (motorOwnedByBle) {
+    for (uint8_t i = 0; i < 4; ++i) {
+      if (patterns[i] == mode) activePattern = i + 1;
+    }
+  }
+  const uint8_t faults = (!motorReady ? 1 : 0) | (!sensorValid ? 2 : 0) | (heatFault ? 4 : 0);
+  motorBle.publish(now, activePattern, motorLevel + 1, motorDuty, motorReady, sensorValid,
+                   sensorValid ? static_cast<int16_t>(lroundf(temperatureC * 100.0f)) : 0, faults);
   if (now - lastReport >= (traceNtc ? sampleIntervalMs : 1000)) {
     lastReport = now;
     reportStatus();

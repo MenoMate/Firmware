@@ -20,6 +20,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `?` | List commands |
 | `n` | Show sensor voltage, resistance, temperature, output state and fault |
 | `v` | Toggle the 100 ms NTC trace. Send again to return to one line per second. |
+| `l` | Open a 60-second BLE discovery window for one phone when the outputs are off. |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
@@ -63,4 +64,14 @@ Each line shows the heater state when the NTC was sampled and how long it had be
 
 The serial report includes elapsed milliseconds, raw voltage, resistance, temperature estimate or calibrated result, pad setpoint, heater output state, motor duty and faults. Heat has a 2-second control window with at most 1 second on, a 0.75 °C restart margin, a 41 °C software trip, and a 90-second session timeout. These are conservative bench commissioning settings, not measured limits for skin use. If the pad cannot reach a target within the session, check the setup and current budget before changing duty or timeout.
 
-Serial disconnect stops an active session when detected by USB CDC. Reconnection does not restart outputs. Combined operation is limited to the short bench diagnostic. There is no BLE, on-body validation or mobile integration in this sketch.
+Serial disconnect stops a USB-controlled session when detected by USB CDC. Reconnection does not restart outputs. Combined operation is limited to the short USB bench diagnostic.
+
+## Phone vibration bench test
+
+1. Use the USB procedure above with the heater physically disconnected and the driver powered from a separate current-limited supply at the motor's verified voltage. Power the ESP32 over USB and join the grounds.
+2. With outputs off, send `l` in Serial Monitor. Open **Device** in the updated app, scan, and connect to **MenoMate-Wearable** within 60 seconds. If the app already lists this wearable, use **Connect Device**. Forget a different saved board to scan again.
+3. Select a vibration pattern and intensity, then tap **Run for 5 seconds**. Check **Stop** during a run and check a deliberate phone disconnect during a second run. A detected BLE disconnect stops the motor and discards the pending command. The firmware also ends each run after five seconds, even if link-loss detection takes longer. Reconnection requires typing `l` again and never restarts a run.
+
+While discovery is armed or a phone is connected, USB still reports readings and accepts stop. USB actuator starts are locked. BLE supports four vibration patterns and estimated NTC readings. The BLE protocol has no heater command. This is an off-body test interface with local USB arming and no production authentication.
+
+The service and two characteristic UUIDs match the legacy interface. This revision uses compact packets instead of legacy JSON so all packets fit the default ATT MTU. Both directions begin with `4d 4d 01` in hexadecimal. A command appends `00` for stop or `01 pattern level` for start. Pattern is 1–4 for steady, wave, pulse or grain. Level is 1–3. A ten-byte status packet appends flags, active pattern (0 for idle), level, output duty, signed little-endian centi-Celsius, and fault flags. Status bits 0–3 indicate connected, PWM available, PWM active, and NTC valid. Fault bits 0–2 indicate PWM unavailable, NTC invalid, and a latched USB heater fault.
