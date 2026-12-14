@@ -33,6 +33,9 @@ constexpr float heatTrendDeadbandC = 0.04f;
 constexpr float heatTrendFullC = 0.08f;
 constexpr float heatTrendMaxTrimMs = 40.0f;
 constexpr uint32_t heatCycleMs = 600;
+constexpr uint32_t heatPulseSlotMs = 30;
+constexpr uint32_t heatPulseSlots = 15;
+constexpr uint32_t heatPulsePhaseMs = heatPulseSlotMs * heatPulseSlots;
 constexpr uint32_t heatHoldMaxOnMs = 300;
 constexpr uint32_t heatWarmupMaxOnMs = 360;
 constexpr uint32_t highHeatWarmupMaxOnMs = 420;
@@ -54,7 +57,9 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
-static_assert(heatCycleMs - highHeatWarmupMaxOnMs > ntcQuietMs,
+static_assert(highHeatWarmupMaxOnMs <= heatPulsePhaseMs,
+              "The maximum on-time must fit in the pulse phase.");
+static_assert(heatCycleMs - heatPulsePhaseMs > ntcQuietMs,
               "Warm-up needs an off window long enough for a settled ADC sample.");
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
@@ -217,6 +222,15 @@ uint32_t controlledHeatPulseMs(float trendC) {
   return lroundf(fmaxf(0.0f, fminf(static_cast<float>(maxOnMs), pulseMs)));
 }
 
+bool isDistributedHeatOn(uint32_t elapsedMs, uint32_t onTimeMs) {
+  if (elapsedMs >= heatPulsePhaseMs) return false;
+  const uint32_t slot = elapsedMs / heatPulseSlotMs;
+  // Allocate whole milliseconds without rounding away any of the on-time budget.
+  const uint32_t slotOnMs = (slot + 1) * onTimeMs / heatPulseSlots -
+      slot * onTimeMs / heatPulseSlots;
+  return elapsedMs % heatPulseSlotMs < slotOnMs;
+}
+
 const char* modeName() {
   switch (mode) {
     case Mode::Off: return "off";
@@ -364,7 +378,9 @@ void updateHeat(uint32_t now) {
     }
   }
   const uint32_t maxOnMs = regulated ? heatPulseMs : probeMaxOnMs;
-  const bool shouldHeat = now - windowStarted < maxOnMs;
+  const uint32_t elapsedInWindow = now - windowStarted;
+  const bool shouldHeat = mode == Mode::Heat ? isDistributedHeatOn(elapsedInWindow, maxOnMs) :
+      elapsedInWindow < maxOnMs;
   if (shouldHeat != heaterOn) {
     setHeaterOutput(shouldHeat, now);
   }

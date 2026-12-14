@@ -67,6 +67,8 @@ Calibrated heat uses 600 ms windows. At least 0.5 °C below target, the 42 °C s
 
 Serial disconnect stops a USB-controlled session when detected by USB CDC. Reconnection does not restart outputs. Combined operation is limited to the short USB bench diagnostic.
 
+Normal heat spreads the requested on-time across fifteen 30 ms slots, then keeps power off for the final 150 ms of each 600 ms window. The total on-time cap stays the same. The quiet interval allows the controller to sample the thermistor before the next window. The thermometer comparison and timed checks retain their original pulse timing.
+
 ## Phone vibration bench test
 
 1. Use the USB procedure above with the heater physically disconnected and the driver powered from a separate current-limited supply at the motor's verified voltage. Power the ESP32 over USB and join the grounds.
