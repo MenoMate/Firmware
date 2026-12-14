@@ -44,8 +44,7 @@ constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
-constexpr uint8_t waveFloors[] = {191, 204, 217};   // 75%, 80%, 85%.
-constexpr uint8_t patternPeakDuty = motorLevels[2];
+constexpr uint8_t waveFloorPercent = 90;  // Relative to the selected duty.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
@@ -297,22 +296,19 @@ void updateMotor(uint32_t now) {
   if (elapsed < motorKickMs) {
     // Ramp the first burst. Keep some startup headroom at the lowest level.
     const uint8_t startDuty = motorLevels[0];
-    const uint8_t rampPeak = mode == Mode::Wave ? patternPeakDuty :
-                             motorLevels[motorLevel == 0 ? 1 : motorLevel];
+    const uint8_t rampPeak = motorLevels[motorLevel == 0 ? 1 : motorLevel];
     const uint32_t rampElapsed = elapsed < motorRampMs ? elapsed : motorRampMs;
     duty = startDuty + (rampPeak - startDuty) * rampElapsed / motorRampMs;
   } else if (mode == Mode::Pulse) {
-    const uint32_t pulseAge = elapsed % pulsePeriodMs;
-    if (pulseAge >= pulseOnMs) duty = 0;
-    else if (pulseAge < motorKickMs) duty = patternPeakDuty;
+    if (elapsed % pulsePeriodMs >= pulseOnMs) duty = 0;
   } else if (mode == Mode::Wave) {
-    // After the initial startup pulse, each crest uses the reduced peak duty.
+    // The selected level sets the crest. The wave only reduces duty from there.
     const uint32_t waveAge = elapsed % waveCycleMs;
-    duty = patternPeakDuty;
     if (waveAge >= motorKickMs) {
       const uint32_t sinceCrest = waveAge - motorKickMs;
       const uint32_t fall = sinceCrest < waveFadeMs ? sinceCrest : 2 * waveFadeMs - sinceCrest;
-      duty = patternPeakDuty - (patternPeakDuty - waveFloors[motorLevel]) * fall / waveFadeMs;
+      const uint8_t floor = (duty * waveFloorPercent + 50) / 100;
+      duty -= (duty - floor) * fall / waveFadeMs;
     }
   } else if (mode == Mode::Grain) {
     duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
