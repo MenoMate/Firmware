@@ -30,6 +30,7 @@ constexpr float heatResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 2000;
 constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
 constexpr uint32_t heatSessionMs = 90000;
+constexpr uint32_t bleHeatLeaseMs = 1500;
 constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
@@ -52,7 +53,8 @@ enum class Mode { Off, Heat, HeatCalibration, HeatProbe, CombinedProbe, Steady, 
 
 Mode mode = Mode::Off;
 MotorBenchBle motorBle;
-bool motorOwnedByBle = false;
+bool bleOwnsSession = false;
+uint8_t bleHeatSelection = 0;
 
 bool isHeatingMode() {
   return mode == Mode::Heat || mode == Mode::HeatCalibration ||
@@ -122,7 +124,8 @@ void stopOutputs(const char* reason) {
   calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
   mode = Mode::Off;
-  motorOwnedByBle = false;
+  bleOwnsSession = false;
+  bleHeatSelection = 0;
   targetC = 0.0f;
   report("OFF | %s%s\n", reason, motorStopped ? "" : " | PWM fault");
 }
@@ -324,7 +327,7 @@ void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
   }
   sessionStarted = now;
   mode = pattern;
-  motorOwnedByBle = viaBle;
+  bleOwnsSession = viaBle;
   report("Motor %s for 5 seconds\n", modeName());
 }
 
@@ -333,22 +336,26 @@ void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | l BLE | r clear fault\n",
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | l BLE motor | q BLE heat | r clear fault\n",
            calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
   } else if (command == 'v') {
     traceNtc = !traceNtc;
     report("NTC trace %s\n", traceNtc ? "on (100 ms)" : "off (1 second)");
-  } else if (command == 'l') {
-    if (mode == Mode::Off && !bleOwnsControls && motorBle.arm()) {
-      report("BLE motor bench armed for 60 seconds. Scan in the MenoMate Device screen.\n");
+  } else if (command == 'l' || command == 'q') {
+    const bool allowHeat = command == 'q';
+    if (allowHeat && !cutoffVerified) {
+      report("BLE heat locked. Verify the independent cutoff first.\n");
+    } else if (mode == Mode::Off && !bleOwnsControls && motorBle.arm(allowHeat)) {
+      report(allowHeat ? "BLE heat bench armed for 60 seconds. Keep the pad off-body.\n"
+                       : "BLE motor bench armed for 60 seconds. Scan in Device.\n");
     } else {
       report("BLE already armed, connected, or an output is active.\n");
     }
   } else if (bleOwnsControls) {
     if (command != '\r' && command != '\n') {
-      report("Actuator commands are locked to the BLE motor bench. s stops outputs.\n");
+      report("Actuator commands are locked to the BLE bench. s stops outputs.\n");
     }
   } else if (command == '+' || command == '-') {
     if (command == '+' && motorLevel < 2) ++motorLevel;
@@ -409,10 +416,14 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   const auto bleEvents = motorBle.poll(now);
-  if (bleEvents.stop || (motorOwnedByBle && !bleEvents.ownsControls)) {
+  now = millis();
+  if (bleEvents.stop || (bleOwnsSession && !bleEvents.ownsControls)) {
     stopOutputs("BLE stop or disconnect");
   }
-  if (!Serial && mode != Mode::Off && !motorOwnedByBle) stopOutputs("USB serial disconnected");
+  if (bleHeatSelection != 0 && now - bleEvents.lastHeatContact >= bleHeatLeaseMs) {
+    stopOutputs("BLE heat keepalive expired");
+  }
+  if (!Serial && mode != Mode::Off && !bleOwnsSession) stopOutputs("USB serial disconnected");
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
     tripHeat("NTC sample expired");
   }
@@ -423,22 +434,35 @@ void loop() {
   else if (mode != Mode::Off) updateMotor(now);
 
   constexpr Mode patterns[] = {Mode::Steady, Mode::Wave, Mode::Pulse, Mode::Grain};
-  if (!bleEvents.stop && bleEvents.pattern > 0 && mode == Mode::Off) {
-    motorLevel = bleEvents.level - 1;
-    startVibration(patterns[bleEvents.pattern - 1], now, true);
+  if (!bleEvents.stop && mode == Mode::Off) {
+    if (bleEvents.pattern > 0) {
+      motorLevel = bleEvents.level - 1;
+      startVibration(patterns[bleEvents.pattern - 1], now, true);
+    } else if (bleEvents.heatArmed && bleEvents.heatSelection > 0 &&
+               now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
+      const bool comparison = bleEvents.heatSelection == 4;
+      const float setpoint = comparison ? calibrationTargetC : heatSetpointsC[bleEvents.heatSelection - 1];
+      startControlledHeat(setpoint, now, comparison);
+      if (isHeatingMode()) {
+        bleOwnsSession = true;
+        bleHeatSelection = bleEvents.heatSelection;
+      }
+    }
   }
   if (Serial && Serial.available()) {
     handleCommand(Serial.read(), millis(), bleEvents.ownsControls);
   }
   uint8_t activePattern = 0;
-  if (motorOwnedByBle) {
+  if (bleOwnsSession) {
     for (uint8_t i = 0; i < 4; ++i) {
       if (patterns[i] == mode) activePattern = i + 1;
     }
   }
   const uint8_t faults = (!motorReady ? 1 : 0) | (!sensorValid ? 2 : 0) | (heatFault ? 4 : 0);
   motorBle.publish(now, activePattern, motorLevel + 1, motorDuty, motorReady, sensorValid,
-                   sensorValid ? static_cast<int16_t>(lroundf(temperatureC * 100.0f)) : 0, faults);
+                   sensorValid ? static_cast<int16_t>(lroundf(temperatureC * 100.0f)) : 0, faults,
+                   cutoffVerified, ntcCalibrated, heaterOn && bleHeatSelection != 0,
+                   bleHeatSelection, bleHeatSelection != 0 ? static_cast<uint8_t>(targetC) : 0);
   if (now - lastReport >= (traceNtc ? sampleIntervalMs : 1000)) {
     lastReport = now;
     reportStatus();

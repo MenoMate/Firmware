@@ -21,6 +21,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `n` | Show sensor voltage, resistance, temperature, output state and fault |
 | `v` | Toggle the 100 ms NTC trace. Send again to return to one line per second. |
 | `l` | Open a 60-second BLE discovery window for one phone when the outputs are off. |
+| `q` | Open a 60-second BLE discovery window that also permits off-body heat tests after verifying the independent cutoff. |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. After startup, the selected duty sets the peak for every pattern at 75%, 85%, or 95%. |
@@ -72,6 +73,18 @@ Serial disconnect stops a USB-controlled session when detected by USB CDC. Recon
 2. With outputs off, send `l` in Serial Monitor. Open **Device** in the updated app, scan, and connect to **MenoMate-Wearable** within 60 seconds. If the app already lists this wearable, use **Connect Device**. Forget a different saved board to scan again.
 3. Select a vibration pattern and intensity, then tap **Run for 5 seconds**. Check **Stop** during a run and check a deliberate phone disconnect during a second run. A detected BLE disconnect stops the motor and discards the pending command. The firmware also ends each run after five seconds, even if link-loss detection takes longer. Reconnection requires typing `l` again and never restarts a run.
 
-While discovery is armed or a phone is connected, USB still reports readings and accepts stop. USB actuator starts are locked. BLE supports four vibration patterns and estimated NTC readings. The BLE protocol has no heater command. This is an off-body test interface with local USB arming and no production authentication.
+While discovery is armed or a phone is connected, USB still reports readings and accepts stop. USB actuator starts are locked. This is an off-body test interface with local USB arming and no production authentication.
 
-The service and two characteristic UUIDs match the legacy interface. This revision uses compact packets instead of legacy JSON so all packets fit the default ATT MTU. Both directions begin with `4d 4d 01` in hexadecimal. A command appends `00` for stop or `01 pattern level` for start. Pattern is 1–4 for steady, wave, pulse or grain. Level is 1–3. A ten-byte status packet appends flags, active pattern (0 for idle), level, output duty, signed little-endian centi-Celsius, and fault flags. Status bits 0–3 indicate connected, PWM available, PWM active, and NTC valid. Fault bits 0–2 indicate PWM unavailable, NTC invalid, and a latched USB heater fault.
+## Phone heater bench test
+
+Verify the installed independent cutoff and actuator supply before arming heat. Attach the contact thermometer beside the NTC and place the unfolded pad off-body on a heat-resistant surface. Keep the physical power disconnect accessible. Send `q` over USB, connect from **Device**, then choose **37 °C comparison** and tap **Start heat test**. Leave the Device screen open and watch the contact thermometer. Stop or cut power if it reaches 40 °C during the comparison.
+
+The comparison warms for up to 90 seconds, then holds near 37 °C for up to 60 seconds once the NTC first reaches the target. It works with `ntcCalibrated = false` and labels the displayed temperature as estimated. Regular 35, 37 and 39 °C preset holds remain locked until calibration is verified and set in the firmware. The app cannot change either firmware verification flag. Only one actuator runs at a time over BLE.
+
+The controller stops the heater on Stop, a detected disconnect, a sensor fault, the temperature limit, session expiry, or 1.5 seconds without a phone keepalive. Leaving the Device screen or backgrounding the app cancels the keepalive. A new heat session needs a fresh user command after any stop.
+
+## Bench protocol
+
+The service and characteristic UUIDs match the earlier interface. This revision emits 13-byte status frames beginning with `4d 4d 02`, which fit the default ATT MTU. The unchanged fields are connection/PWM/NTC flags, active motor pattern, intensity level, duty, signed little-endian centi-Celsius and fault bits. The last three bytes are heat flags, active heat selection, and target °C. Heat flags bits 0–3 are cutoff verified, calibrated, heat armed, and heater output on. Selection 0 means idle, 1–3 are the 35/37/39 °C presets, and 4 is the thermometer comparison. The app also accepts status from the previous ten-byte motor-only revision.
+
+Commands following the version header are `00` stop, `01 pattern level` start a motor test, `02 selection` start a heat test, and `03` renew the active heat session. Motor patterns 1–4 are steady, wave, pulse and grain. Motor levels are 1–3. Legacy version 1 motor start/stop commands remain valid. Heat commands require version 2 and the separately armed heat connection.
