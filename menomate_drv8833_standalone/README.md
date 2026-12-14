@@ -23,7 +23,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `l` | Open a 60-second BLE discovery window for one phone when the outputs are off. |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
-| `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
+| `+` / `-` | Raise or lower vibration level. Steady duty is 75%, 85%, or 95%. Wave uses floors of 75%, 80%, or 85%, with recurring crests at 95%. |
 | `b` | Off-body heater check for five seconds after the independent cutoff is verified. Powers the pad for up to three one-second bursts. |
 | `a` | Off-body thermometer comparison at a 37 °C NTC target. Allows up to 90 seconds to warm up, then holds near the target for 60 seconds. Requires a verified installed cutoff. Keep `ntcCalibrated = false` until the reference measurements have been fitted and checked. |
 | `c` | Off-body combined-load check after the independent cutoff is verified. Motor runs for five seconds. The heater starts 500 ms later and pulses while the motor runs. |
@@ -31,9 +31,9 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `s` | Stop both outputs |
 | `r` | Clear a latched heat fault after inspection, with a valid reading at or below 38 °C. Outputs stay off until a fresh start command. |
 
-The driver receives 20 kHz motor PWM. Each vibration session starts at full duty. Wave runs four identical cycles in five seconds. Each cycle holds its crest for 250 ms, eases down for 500 ms, then eases back up for 500 ms. Pulse repeats the brief startup command after each off interval. Only the combined-load diagnostic runs both actuators. Commands received during an active session do not queue another session. If the motor will not move, use `t` to try the startup pulse alone, with the heater disconnected. If `t` runs but the motor remains still, check VCC under load, the J1/EEP enable, and the connections from GPIO 5 to IN3 and from OUT3/OUT4 to the motor. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
+The driver receives 20 kHz motor PWM. Each vibration session starts with a 250 ms pulse at full duty. Wave runs four cycles in five seconds. Each cycle holds its crest for 250 ms, eases down for 500 ms, then eases back up for 500 ms. Subsequent wave crests and pulse restarts use 95% duty. Only the combined-load diagnostic runs both actuators. Commands received during an active session do not queue another session. If the motor will not move, use `t` to try the startup pulse alone, with the heater disconnected. If `t` runs but the motor remains still, check VCC under load, the J1/EEP enable, and the connections from GPIO 5 to IN3 and from OUT3/OUT4 to the motor. If the motor stalls or buzzes, stop it and check supply voltage, current limit and duty.
 
-Confirm five-second operation at 90% and 100% under the verified voltage and current limit before using those settings. The observed 40% and 60% steady settings did not reliably sustain useful vibration on this motor.
+Recheck five-second operation with the reduced levels, especially whether 75% sustains vibration after the initial pulse and the motor restarts in Pulse at 95%. The observed 40% and 60% steady settings did not reliably sustain useful vibration on this motor.
 
 ## Off-body check before calibration
 

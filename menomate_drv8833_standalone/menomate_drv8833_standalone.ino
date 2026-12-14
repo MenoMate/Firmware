@@ -35,14 +35,16 @@ constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
 constexpr uint32_t combinedHeaterDelayMs = 500;
+constexpr uint8_t combinedMotorDuty = 204;  // Preserve the 80% combined-load check.
 constexpr uint32_t pulsePeriodMs = 800;
 constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint32_t sensorStaleMs = 350;
-constexpr uint8_t motorLevels[] = {204, 230, 255};  // 80%, 90%, 100%.
-constexpr uint8_t waveFloors[] = {204, 217, 230};   // 80%, 85%, 90%.
+constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
+constexpr uint8_t waveFloors[] = {191, 204, 217};   // 75%, 80%, 85%.
+constexpr uint8_t patternPeakDuty = motorLevels[2];
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
@@ -65,7 +67,7 @@ bool traceNtc = false;
 bool heatDemand = false;
 bool calibrationHolding = false;
 uint8_t motorDuty = 0;
-uint8_t motorLevel = 0;  // Start at the 80% duty verified on the bench motor.
+uint8_t motorLevel = 0;  // Start at the lowest selected intensity.
 uint32_t sessionStarted = 0;
 uint32_t calibrationHoldStarted = 0;
 uint32_t windowStarted = 0;
@@ -255,7 +257,7 @@ void updateHeat(uint32_t now) {
   }
   if (combined) {
     // Start and settle the motor before adding the heater load.
-    const uint8_t duty = elapsed < motorKickMs ? 255 : motorLevels[0];
+    const uint8_t duty = elapsed < motorKickMs ? 255 : combinedMotorDuty;
     if (!setMotorDuty(duty)) {
       stopOutputs("Combined check stopped: motor PWM fault");
       return;
@@ -291,22 +293,22 @@ void updateMotor(uint32_t now) {
   }
 
   uint8_t duty = motorLevels[motorLevel];
-  if (mode == Mode::Pulse) {
+  if (elapsed < motorKickMs) {
+    // Keep the first startup pulse at full duty so the motor can start from rest.
+    duty = 255;
+  } else if (mode == Mode::Pulse) {
     const uint32_t pulseAge = elapsed % pulsePeriodMs;
     if (pulseAge >= pulseOnMs) duty = 0;
-    else if (pulseAge < motorKickMs) duty = 255;
+    else if (pulseAge < motorKickMs) duty = patternPeakDuty;
   } else if (mode == Mode::Wave) {
-    // Every wave starts at the same crest and stays above the proven steady floor.
+    // After the initial startup pulse, each crest uses the reduced peak duty.
     const uint32_t waveAge = elapsed % waveCycleMs;
-    duty = 255;
+    duty = patternPeakDuty;
     if (waveAge >= motorKickMs) {
       const uint32_t sinceCrest = waveAge - motorKickMs;
       const uint32_t fall = sinceCrest < waveFadeMs ? sinceCrest : 2 * waveFadeMs - sinceCrest;
-      duty = 255 - (255 - waveFloors[motorLevel]) * fall / waveFadeMs;
+      duty = patternPeakDuty - (patternPeakDuty - waveFloors[motorLevel]) * fall / waveFadeMs;
     }
-  } else if (elapsed < motorKickMs) {
-    // Match the brief full-duty pulse that can start the motor from rest.
-    duty = 255;
   } else if (mode == Mode::Grain) {
     duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
   }
