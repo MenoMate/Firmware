@@ -35,7 +35,8 @@ constexpr float heatTrendMaxTrimMs = 40.0f;
 constexpr float maintenanceMsPerDegree = 21.0f;
 constexpr float maintenanceAt35C = 110.0f;
 constexpr float maintenanceAt38C = 170.0f;
-constexpr float maintenanceAt42C = 240.0f;
+constexpr float maintenanceAt42C = 280.0f;
+constexpr float highHeatTargetMinC = 40.0f;
 constexpr float warmupBoostStartErrorC = 1.0f;
 constexpr float warmupBoostFullErrorC = 3.0f;
 constexpr float maintenanceIncreaseMs = 2.0f;
@@ -209,7 +210,7 @@ bool freshQuietTemperature(uint32_t now) {
 }
 
 uint32_t normalHeatMaxOnMs() {
-  return targetC == MotorBenchBle::maxHeatTarget ? highHeatWarmupMaxOnMs : heatWarmupMaxOnMs;
+  return targetC >= highHeatTargetMinC ? highHeatWarmupMaxOnMs : heatWarmupMaxOnMs;
 }
 
 float initialMaintenancePulseMs() {
