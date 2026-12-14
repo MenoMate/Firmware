@@ -22,6 +22,7 @@ constexpr bool cutoffVerified = true;
 
 // Off-body commissioning values. Temperatures are at the NTC on the pad.
 constexpr float heatSetpointsC[] = {35.0f, 37.0f, 39.0f};
+constexpr float calibrationTargetC = 37.0f;
 constexpr float heatTripC = 41.0f;
 constexpr float heatResetC = 38.0f;
 constexpr float heatResumeMarginC = 0.75f;
@@ -43,12 +44,13 @@ constexpr uint8_t waveFloors[] = {204, 217, 230};   // 80%, 85%, 90%.
 // Short duty steps give the grain pattern a repeating uneven texture.
 constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 
-enum class Mode { Off, Heat, HeatProbe, CombinedProbe, Steady, Wave, Pulse, Grain, MotorTest };
+enum class Mode { Off, Heat, HeatCalibration, HeatProbe, CombinedProbe, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
 
 bool isHeatingMode() {
-  return mode == Mode::Heat || mode == Mode::HeatProbe || mode == Mode::CombinedProbe;
+  return mode == Mode::Heat || mode == Mode::HeatCalibration ||
+      mode == Mode::HeatProbe || mode == Mode::CombinedProbe;
 }
 
 const char* heatFault = nullptr;
@@ -135,6 +137,7 @@ const char* modeName() {
   switch (mode) {
     case Mode::Off: return "off";
     case Mode::Heat: return "heat";
+    case Mode::HeatCalibration: return "heat calibration";
     case Mode::HeatProbe: return "heat probe";
     case Mode::CombinedProbe: return "combined probe";
     case Mode::Steady: return "steady";
@@ -176,13 +179,14 @@ bool canStartHeat(uint32_t now, bool closedLoop) {
   return true;
 }
 
-void startHeat(uint8_t level, uint32_t now) {
-  if (!canStartHeat(now, true)) return;
-  targetC = heatSetpointsC[level];
+void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
+  if (!canStartHeat(now, !calibration)) return;
+  targetC = setpointC;
   sessionStarted = windowStarted = now;
   heatDemand = false;
-  mode = Mode::Heat;
-  report("Heat target %.1f C for up to 90 seconds\n", targetC);
+  mode = calibration ? Mode::HeatCalibration : Mode::Heat;
+  report(calibration ? "Calibration target %.1f C on NTC | Stop if contact probe reaches 40 C\n"
+                     : "Heat target %.1f C for up to 90 seconds\n", targetC);
 }
 
 void startHeatProbe(uint32_t now, bool combined) {
@@ -208,7 +212,7 @@ void updateHeat(uint32_t now) {
     return;
   }
   const bool combined = mode == Mode::CombinedProbe;
-  const bool isProbe = mode != Mode::Heat;
+  const bool isProbe = mode == Mode::HeatProbe || combined;
   const uint32_t elapsed = now - sessionStarted;
   if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
     stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
@@ -280,7 +284,7 @@ void handleCommand(int command, uint32_t now) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "b heat probe | c combined probe | h/j/k heat 35/37/39 C | s stop | n status | r clear fault\n");
+           "a calibrate 37 C | b heat probe | c combined | h/j/k heat | s stop | n status | r clear fault\n");
   } else if (command == 'n') {
     reportStatus();
   } else if (command == '+' || command == '-') {
@@ -298,8 +302,11 @@ void handleCommand(int command, uint32_t now) {
     }
   } else if (mode == Mode::Off && (command == 'b' || command == 'c')) {
     startHeatProbe(now, command == 'c');
+  } else if (mode == Mode::Off && command == 'a') {
+    startControlledHeat(calibrationTargetC, now, true);
   } else if (mode == Mode::Off && (command == 'h' || command == 'j' || command == 'k')) {
-    startHeat(command == 'h' ? 0 : command == 'j' ? 1 : 2, now);
+    const uint8_t level = command == 'h' ? 0 : command == 'j' ? 1 : 2;
+    startControlledHeat(heatSetpointsC[level], now, false);
   } else if (mode == Mode::Off && command == 't') {
     if (!motorReady) {
       report("Motor PWM unavailable.\n");
