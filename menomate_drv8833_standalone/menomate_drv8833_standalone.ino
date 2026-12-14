@@ -22,9 +22,10 @@ constexpr bool ntcCalibrated = false;
 constexpr bool cutoffVerified = true;
 
 // Off-body commissioning values. Temperatures are at the NTC on the pad.
-constexpr float heatSetpointsC[] = {35.0f, 37.0f, 39.0f};
+constexpr float heatSetpointsC[] = {MotorBenchBle::minHeatTarget, 38.0f, MotorBenchBle::maxHeatTarget};
 constexpr float calibrationTargetC = 37.0f;
-constexpr float heatTripC = 41.0f;
+constexpr float heatTripC = 43.0f;
+constexpr float diagnosticTripC = 41.0f;
 constexpr float heatResetC = 38.0f;
 constexpr float heatResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 2000;
@@ -197,7 +198,8 @@ bool canStartHeat(uint32_t now, bool closedLoop) {
     report("Heat fault latched. Inspect, let the pad cool, then send r.\n");
     return false;
   }
-  if (!sensorValid || now - lastSample > sensorStaleMs || temperatureC >= heatTripC) {
+  const float tripC = closedLoop ? heatTripC : diagnosticTripC;
+  if (!sensorValid || now - lastSample > sensorStaleMs || temperatureC >= tripC) {
     tripHeat("Heat start blocked by temperature or sensor");
     return false;
   }
@@ -205,6 +207,10 @@ bool canStartHeat(uint32_t now, bool closedLoop) {
 }
 
 void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
+  if (!(setpointC >= MotorBenchBle::minHeatTarget && setpointC <= MotorBenchBle::maxHeatTarget)) {
+    report("Heat target outside the bench range.\n");
+    return;
+  }
   if (!canStartHeat(now, !calibration)) return;
   targetC = setpointC;
   sessionStarted = windowStarted = now;
@@ -233,7 +239,7 @@ void updateHeat(uint32_t now) {
     tripHeat("NTC invalid or stale");
     return;
   }
-  if (temperatureC >= heatTripC) {
+  if (temperatureC >= (mode == Mode::Heat ? heatTripC : diagnosticTripC)) {
     tripHeat("Overtemperature");
     return;
   }
@@ -441,7 +447,9 @@ void loop() {
     } else if (bleEvents.heatArmed && bleEvents.heatSelection > 0 &&
                now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
       const bool comparison = bleEvents.heatSelection == 4;
-      const float setpoint = comparison ? calibrationTargetC : heatSetpointsC[bleEvents.heatSelection - 1];
+      const float setpoint = comparison ? calibrationTargetC :
+          bleEvents.heatSelection == 5 ? bleEvents.customHeatTarget :
+          heatSetpointsC[bleEvents.heatSelection - 1];
       startControlledHeat(setpoint, now, comparison);
       if (isHeatingMode()) {
         bleOwnsSession = true;

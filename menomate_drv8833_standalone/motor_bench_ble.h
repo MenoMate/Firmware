@@ -8,6 +8,9 @@
 // BLE callbacks only move data across the mailbox. The sketch loop owns all GPIOs.
 class MotorBenchBle {
  public:
+  static constexpr uint8_t minHeatTarget = 35;
+  static constexpr uint8_t maxHeatTarget = 42;
+
   struct Events {
     bool ownsControls;
     bool stop;
@@ -15,6 +18,7 @@ class MotorBenchBle {
     uint8_t level;
     bool heatArmed;
     uint8_t heatSelection;
+    uint8_t customHeatTarget;
     uint32_t lastHeatContact;
   };
 
@@ -42,7 +46,8 @@ class MotorBenchBle {
       heatArmed_ = false;
     }
     Events result{armed_ || connection_ != noConnection, stopPending_,
-                  pendingPattern_, pendingLevel_, heatArmed_, pendingHeat_, lastHeatContact_};
+                  pendingPattern_, pendingLevel_, heatArmed_, pendingHeat_,
+                  pendingCustomTarget_, lastHeatContact_};
     stopPending_ = false;
     pendingPattern_ = 0;
     pendingHeat_ = 0;
@@ -79,7 +84,7 @@ class MotorBenchBle {
 
  private:
   static constexpr uint8_t magic = 0x4d;
-  static constexpr uint8_t version = 2;
+  static constexpr uint8_t version = 3;
   static constexpr uint32_t discoveryMs = 60000;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
@@ -174,14 +179,16 @@ class MotorBenchBle {
 
   void receive(uint16_t id, const uint8_t* bytes, size_t size) {
     if (size < 4 || bytes[0] != magic || bytes[1] != magic ||
-        (bytes[2] != 1 && bytes[2] != version)) return;
+        bytes[2] < 1 || bytes[2] > version) return;
     const bool stop = size == 4 && bytes[3] == 0;
     const bool startMotor = size == 6 && bytes[3] == 1 &&
                             bytes[4] >= 1 && bytes[4] <= 4 && bytes[5] >= 1 && bytes[5] <= 3;
     const bool startHeat = bytes[2] == version && size == 5 && bytes[3] == 2 &&
                            bytes[4] >= 1 && bytes[4] <= 4;
     const bool keepHeat = bytes[2] == version && size == 4 && bytes[3] == 3;
-    if (!startMotor && !stop && !startHeat && !keepHeat) return;
+    const bool startCustom = bytes[2] == version && size == 5 && bytes[3] == 4 &&
+                             bytes[4] >= minHeatTarget && bytes[4] <= maxHeatTarget;
+    if (!startMotor && !stop && !startHeat && !keepHeat && !startCustom) return;
     const uint32_t now = millis();
     portENTER_CRITICAL(&lock_);
     if (connection_ == id) {
@@ -196,8 +203,9 @@ class MotorBenchBle {
           if (startMotor) {
             pendingPattern_ = bytes[4];
             pendingLevel_ = bytes[5];
-          } else if (startHeat && heatArmed_) {
-            pendingHeat_ = bytes[4];
+          } else if ((startHeat || startCustom) && heatArmed_) {
+            pendingHeat_ = startCustom ? 5 : bytes[4];
+            pendingCustomTarget_ = startCustom ? bytes[4] : 0;
             lastHeatContact_ = now;
           }
         }
@@ -221,5 +229,6 @@ class MotorBenchBle {
   uint8_t pendingPattern_ = 0;
   uint8_t pendingLevel_ = 1;
   uint8_t pendingHeat_ = 0;
+  uint8_t pendingCustomTarget_ = 0;
   uint32_t lastHeatContact_ = 0;
 };
