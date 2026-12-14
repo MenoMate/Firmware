@@ -28,8 +28,12 @@ constexpr float heatTripC = 43.0f;
 constexpr float diagnosticTripC = 41.0f;
 constexpr float heatResetC = 38.0f;
 constexpr float heatResumeMarginC = 0.75f;
-constexpr uint32_t heatCycleMs = 2000;
-constexpr uint32_t heatMaxOnMs = 1000;  // At most 50% output in each window.
+constexpr uint32_t heatCycleMs = 600;
+constexpr uint32_t heatMaxOnMs = 300;  // At most 50% output in each window.
+constexpr uint32_t probeCycleMs = 2000;
+constexpr uint32_t probeMaxOnMs = 1000;
+constexpr uint32_t ntcQuietMs = 100;
+constexpr uint32_t quietSampleStaleMs = 700;
 constexpr uint32_t heatSessionMs = 90000;
 constexpr uint32_t bleHeatLeaseMs = 1500;
 constexpr uint32_t calibrationHoldMs = 60000;
@@ -62,6 +66,10 @@ bool isHeatingMode() {
       mode == Mode::HeatProbe || mode == Mode::CombinedProbe;
 }
 
+bool usesQuietTemperature() {
+  return mode == Mode::Heat || mode == Mode::HeatCalibration;
+}
+
 const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
@@ -77,11 +85,13 @@ uint32_t windowStarted = 0;
 uint32_t heaterChangedAt = 0;
 uint32_t sampledHeaterAgeMs = 0;
 uint32_t lastSample = 0;
+uint32_t lastQuietSample = 0;
 uint32_t lastReport = 0;
 float targetC = 0.0f;
 float sensorMv = NAN;
 float resistanceOhms = NAN;
 float temperatureC = NAN;
+float quietTemperatureC = NAN;
 bool sensorValid = false;
 
 // Send whole, short messages only when the USB buffer has room.
@@ -156,6 +166,14 @@ void sampleNtc() {
   sensorValid = valid && isfinite(temperatureC) &&
       temperatureC >= 5.0f && temperatureC <= 80.0f;
   lastSample = millis();
+  if (!sampledHeaterOn && sampledHeaterAgeMs >= ntcQuietMs) {
+    quietTemperatureC = sensorValid ? temperatureC : NAN;
+    lastQuietSample = lastSample;
+  }
+}
+
+bool freshQuietTemperature(uint32_t now) {
+  return isfinite(quietTemperatureC) && now - lastQuietSample <= quietSampleStaleMs;
 }
 
 const char* modeName() {
@@ -175,10 +193,11 @@ const char* modeName() {
 }
 
 void reportStatus() {
-  report("%lu ms sample | %s | %.0f mV | %.0f ohm | %s %.2f C | target %.1f C | "
-         "sampled heater %s +%lu ms | heater now %s | motor %u/255 | closed-loop lock %s | fault %s\n",
+  report("%lu ms sample | %s | %.0f mV | %.0f ohm | %s %.2f C | off-sample %.2f C | target %.1f C | "
+         "sampled heater %s +%lu ms | heater now %s | motor %u/255 | closed-loop %s | fault %s\n",
          static_cast<unsigned long>(lastSample), modeName(), sensorMv, resistanceOhms,
-         ntcCalibrated ? "calibrated" : "estimated", temperatureC, targetC,
+         ntcCalibrated ? "calibrated" : "estimated", temperatureC,
+         freshQuietTemperature(millis()) ? quietTemperatureC : NAN, targetC,
          sampledHeaterOn ? "on" : "off", static_cast<unsigned long>(sampledHeaterAgeMs),
          heaterOn ? "on" : "off", static_cast<unsigned>(motorDuty),
          ntcCalibrated && cutoffVerified ? "clear" : "locked",
@@ -212,6 +231,14 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
     return;
   }
   if (!canStartHeat(now, !calibration)) return;
+  if (!freshQuietTemperature(now)) {
+    report("Heat start blocked: wait for a valid heater-off NTC sample.\n");
+    return;
+  }
+  if (quietTemperatureC >= (calibration ? diagnosticTripC : heatTripC)) {
+    tripHeat("Heat start blocked by heater-off temperature");
+    return;
+  }
   targetC = setpointC;
   sessionStarted = windowStarted = now;
   heatDemand = false;
@@ -239,7 +266,13 @@ void updateHeat(uint32_t now) {
     tripHeat("NTC invalid or stale");
     return;
   }
-  if (temperatureC >= (mode == Mode::Heat ? heatTripC : diagnosticTripC)) {
+  const bool regulated = usesQuietTemperature();
+  if (regulated && !freshQuietTemperature(now)) {
+    tripHeat("Heater-off NTC reading invalid or stale");
+    return;
+  }
+  const float tripC = mode == Mode::Heat ? heatTripC : diagnosticTripC;
+  if (temperatureC >= tripC || (regulated && quietTemperatureC >= tripC)) {
     tripHeat("Overtemperature");
     return;
   }
@@ -255,7 +288,7 @@ void updateHeat(uint32_t now) {
     } else if (elapsed >= heatSessionMs) {
       stopOutputs("Calibration warm-up timed out");
       return;
-    } else if (temperatureC >= targetC) {
+    } else if (quietTemperatureC >= targetC) {
       calibrationHolding = true;
       calibrationHoldStarted = now;
       report("Calibration hold started | Record paired readings for 60 seconds\n");
@@ -274,13 +307,15 @@ void updateHeat(uint32_t now) {
     if (elapsed < combinedHeaterDelayMs) return;
   }
 
-  if (!isProbe) {
-    if (temperatureC >= targetC) heatDemand = false;
-    if (temperatureC <= targetC - heatResumeMarginC) heatDemand = true;
+  if (regulated) {
+    if (quietTemperatureC >= targetC) heatDemand = false;
+    if (quietTemperatureC <= targetC - heatResumeMarginC) heatDemand = true;
   }
+  const uint32_t cycleMs = regulated ? heatCycleMs : probeCycleMs;
+  const uint32_t maxOnMs = regulated ? heatMaxOnMs : probeMaxOnMs;
   const uint32_t overdue = now - windowStarted;
-  if (overdue >= heatCycleMs) windowStarted += overdue / heatCycleMs * heatCycleMs;
-  const bool shouldHeat = (isProbe || heatDemand) && now - windowStarted < heatMaxOnMs;
+  if (overdue >= cycleMs) windowStarted += overdue / cycleMs * cycleMs;
+  const bool shouldHeat = (isProbe || heatDemand) && now - windowStarted < maxOnMs;
   if (shouldHeat != heaterOn) {
     setHeaterOutput(shouldHeat, now);
   }
@@ -466,9 +501,12 @@ void loop() {
       if (patterns[i] == mode) activePattern = i + 1;
     }
   }
-  const uint8_t faults = (!motorReady ? 1 : 0) | (!sensorValid ? 2 : 0) | (heatFault ? 4 : 0);
-  motorBle.publish(now, activePattern, motorLevel + 1, motorDuty, motorReady, sensorValid,
-                   sensorValid ? static_cast<int16_t>(lroundf(temperatureC * 100.0f)) : 0, faults,
+  const bool regulated = usesQuietTemperature();
+  const bool validBleTemperature = sensorValid && (!regulated || freshQuietTemperature(now));
+  const float bleTemperature = regulated ? quietTemperatureC : temperatureC;
+  const uint8_t faults = (!motorReady ? 1 : 0) | (!validBleTemperature ? 2 : 0) | (heatFault ? 4 : 0);
+  motorBle.publish(now, activePattern, motorLevel + 1, motorDuty, motorReady, validBleTemperature,
+                   validBleTemperature ? static_cast<int16_t>(lroundf(bleTemperature * 100.0f)) : 0, faults,
                    cutoffVerified, ntcCalibrated, heaterOn && bleHeatSelection != 0,
                    bleHeatSelection, bleHeatSelection != 0 ? static_cast<uint8_t>(targetC) : 0);
   if (now - lastReport >= (traceNtc ? sampleIntervalMs : 1000)) {
