@@ -19,6 +19,7 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 |---|---|
 | `?` | List commands |
 | `n` | Show sensor voltage, resistance, temperature, output state and fault |
+| `v` | Toggle the 100 ms NTC trace. Send again to return to one line per second. |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. The steady duty values are 80%, 90% and 100%. Wave uses floors of 80%, 85% and 90%, with a 100% crest at every level. |
@@ -52,6 +53,8 @@ Send `c` once. The motor runs for five seconds, with a 250 ms startup pulse foll
 For an on-pad comparison, secure the NTC bead and the thermometer's contact tip next to each other on the same face of the unfolded pad. Use the same off-body setup as the heater check, with the motor disconnected. Record both readings at room temperature if the reference covers it, then send `a`. The 60-second comparison starts when the estimated NTC temperature first reaches 37 °C. The heater continues to cycle around the target during the hold and stops automatically when the time expires. Watch the independent thermometer throughout. Send `s` or cut bench power if the thermometer reaches 40 °C. This is a limit for this comparison, not a skin-use temperature specification.
 
 Record the contact thermometer's °C, the NTC estimate in °C, and the NTC mV from the same line of the serial log when the readings have stabilized. Take a few paired readings during the hold. One pair estimates a local offset. Use two stable pairs at different temperatures for the two-point fit below, then verify it independently.
+
+Each line shows the heater state when the NTC was sampled and how long it had been in that state. The separate current output field can change after the sample is taken. If the estimated temperature jumps near heater transitions, use `v` to capture a few seconds of readings. Compare samples immediately before and after a switch and compare them with the contact thermometer. The trace changes reporting only.
 
 1. Measure actual divider supply voltage and enter it as `dividerMv`. Enter the measured fixed resistance as `fixedOhms`.
 2. Put the original NTC and a calibrated contact reference next to each other on a stable surface. Record reference temperature and the NTC's printed resistance at two temperatures spanning the intended range. Use a third point to check the result. Compare after the readings have settled. The initial temperature estimate uses a provisional beta of 3950 K.

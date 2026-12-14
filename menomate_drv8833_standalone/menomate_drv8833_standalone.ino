@@ -57,6 +57,8 @@ bool isHeatingMode() {
 const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
+bool sampledHeaterOn = false;
+bool traceNtc = false;
 bool heatDemand = false;
 bool calibrationHolding = false;
 uint8_t motorDuty = 0;
@@ -64,6 +66,8 @@ uint8_t motorLevel = 0;  // Start at the 80% duty verified on the bench motor.
 uint32_t sessionStarted = 0;
 uint32_t calibrationHoldStarted = 0;
 uint32_t windowStarted = 0;
+uint32_t heaterChangedAt = 0;
+uint32_t sampledHeaterAgeMs = 0;
 uint32_t lastSample = 0;
 uint32_t lastReport = 0;
 float targetC = 0.0f;
@@ -101,9 +105,14 @@ bool setMotorDuty(uint8_t duty) {
   return true;
 }
 
+void setHeaterOutput(bool on, uint32_t now) {
+  digitalWrite(heaterPin, on ? HIGH : LOW);
+  if (on != heaterOn) heaterChangedAt = now;
+  heaterOn = on;
+}
+
 void stopOutputs(const char* reason) {
-  digitalWrite(heaterPin, LOW);
-  heaterOn = false;
+  setHeaterOutput(false, millis());
   heatDemand = false;
   calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
@@ -118,6 +127,8 @@ void tripHeat(const char* reason) {
 }
 
 void sampleNtc() {
+  sampledHeaterOn = heaterOn;
+  sampledHeaterAgeMs = millis() - heaterChangedAt;
   // Check individual samples so averaging cannot hide a rail reading.
   uint32_t sum = 0;
   bool valid = true;
@@ -154,10 +165,11 @@ const char* modeName() {
 }
 
 void reportStatus() {
-  report("%lu ms | %s | %.0f mV | %.0f ohm | %s %.2f C | target %.1f C | "
-         "heater %s | motor %u/255 | closed-loop lock %s | fault %s\n",
-         static_cast<unsigned long>(millis()), modeName(), sensorMv, resistanceOhms,
+  report("%lu ms sample | %s | %.0f mV | %.0f ohm | %s %.2f C | target %.1f C | "
+         "sampled heater %s +%lu ms | heater now %s | motor %u/255 | closed-loop lock %s | fault %s\n",
+         static_cast<unsigned long>(lastSample), modeName(), sensorMv, resistanceOhms,
          ntcCalibrated ? "calibrated" : "estimated", temperatureC, targetC,
+         sampledHeaterOn ? "on" : "off", static_cast<unsigned long>(sampledHeaterAgeMs),
          heaterOn ? "on" : "off", static_cast<unsigned>(motorDuty),
          ntcCalibrated && cutoffVerified ? "clear" : "locked",
          heatFault ? heatFault : sensorValid ? "none" : "invalid NTC");
@@ -255,8 +267,7 @@ void updateHeat(uint32_t now) {
   if (overdue >= heatCycleMs) windowStarted += overdue / heatCycleMs * heatCycleMs;
   const bool shouldHeat = (isProbe || heatDemand) && now - windowStarted < heatMaxOnMs;
   if (shouldHeat != heaterOn) {
-    digitalWrite(heaterPin, shouldHeat ? HIGH : LOW);
-    heaterOn = shouldHeat;
+    setHeaterOutput(shouldHeat, now);
   }
 }
 
@@ -303,10 +314,13 @@ void handleCommand(int command, uint32_t now) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | r clear fault\n",
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | r clear fault\n",
            calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
+  } else if (command == 'v') {
+    traceNtc = !traceNtc;
+    report("NTC trace %s\n", traceNtc ? "on (100 ms)" : "off (1 second)");
   } else if (command == '+' || command == '-') {
     if (command == '+' && motorLevel < 2) ++motorLevel;
     if (command == '-' && motorLevel > 0) --motorLevel;
@@ -368,6 +382,7 @@ void setup() {
   analogSetPinAttenuation(ntcPin, ADC_11db);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
+  heaterChangedAt = millis();
   sampleNtc();
 }
 
@@ -384,7 +399,7 @@ void loop() {
   else if (mode != Mode::Off) updateMotor(now);
 
   if (Serial && Serial.available()) handleCommand(Serial.read(), millis());
-  if (now - lastReport >= 1000) {
+  if (now - lastReport >= (traceNtc ? sampleIntervalMs : 1000)) {
     lastReport = now;
     reportStatus();
   }
