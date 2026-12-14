@@ -34,6 +34,7 @@ constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
 constexpr uint32_t motorKickMs = 250;
+constexpr uint32_t motorRampMs = 150;
 constexpr uint32_t combinedHeaterDelayMs = 500;
 constexpr uint8_t combinedMotorDuty = 204;  // Preserve the 80% combined-load check.
 constexpr uint32_t pulsePeriodMs = 800;
@@ -294,8 +295,12 @@ void updateMotor(uint32_t now) {
 
   uint8_t duty = motorLevels[motorLevel];
   if (elapsed < motorKickMs) {
-    // Keep the first startup pulse at full duty so the motor can start from rest.
-    duty = 255;
+    // Ramp the first burst. Keep some startup headroom at the lowest level.
+    const uint8_t startDuty = motorLevels[0];
+    const uint8_t rampPeak = mode == Mode::Wave ? patternPeakDuty :
+                             motorLevels[motorLevel == 0 ? 1 : motorLevel];
+    const uint32_t rampElapsed = elapsed < motorRampMs ? elapsed : motorRampMs;
+    duty = startDuty + (rampPeak - startDuty) * rampElapsed / motorRampMs;
   } else if (mode == Mode::Pulse) {
     const uint32_t pulseAge = elapsed % pulsePeriodMs;
     if (pulseAge >= pulseOnMs) duty = 0;
