@@ -33,6 +33,11 @@ constexpr float heatTrendDeadbandC = 0.04f;
 constexpr float heatTrendFullC = 0.08f;
 constexpr float heatTrendMaxTrimMs = 40.0f;
 constexpr float maintenanceMsPerDegree = 21.0f;
+constexpr float maintenanceAt35C = 110.0f;
+constexpr float maintenanceAt38C = 170.0f;
+constexpr float maintenanceAt42C = 240.0f;
+constexpr float warmupBoostStartErrorC = 1.0f;
+constexpr float warmupBoostFullErrorC = 3.0f;
 constexpr float maintenanceIncreaseMs = 2.0f;
 constexpr float maintenanceDecreaseMs = 4.0f;
 constexpr uint32_t heatCycleMs = 600;
@@ -207,6 +212,15 @@ uint32_t normalHeatMaxOnMs() {
   return targetC == MotorBenchBle::maxHeatTarget ? highHeatWarmupMaxOnMs : heatWarmupMaxOnMs;
 }
 
+float initialMaintenancePulseMs() {
+  // A restart with a warm pad still needs power to replace ongoing heat loss.
+  const float nominalMs = targetC <= 38.0f
+      ? maintenanceAt35C + (targetC - 35.0f) * (maintenanceAt38C - maintenanceAt35C) / 3.0f
+      : maintenanceAt38C + (targetC - 38.0f) * (maintenanceAt42C - maintenanceAt38C) / 4.0f;
+  const float startGapMs = maintenanceMsPerDegree * (targetC - quietTemperatureC);
+  return fminf(normalHeatMaxOnMs(), fmaxf(nominalMs, startGapMs));
+}
+
 uint32_t controlledHeatPulseMs(float trendC) {
   if (mode == Mode::HeatCalibration && !calibrationHolding) return heatHoldMaxOnMs;
   if (quietTemperatureC >= targetC + heatHoldMarginAboveC) return 0;
@@ -214,7 +228,12 @@ uint32_t controlledHeatPulseMs(float trendC) {
   const bool comparison = mode == Mode::HeatCalibration;
   const uint32_t maxOnMs = comparison ? heatHoldMaxOnMs : normalHeatMaxOnMs();
   const float errorC = targetC - quietTemperatureC;
-  if (errorC >= heatHoldBandBelowC) return maxOnMs;
+  if (errorC >= heatHoldBandBelowC) {
+    if (comparison || errorC <= warmupBoostStartErrorC) return maxOnMs;
+    const float boost = fminf(1.0f, (errorC - warmupBoostStartErrorC) /
+        (warmupBoostFullErrorC - warmupBoostStartErrorC));
+    return lroundf(maxOnMs + (highHeatWarmupMaxOnMs - maxOnMs) * boost);
+  }
 
   const float headroomC = errorC + heatHoldMarginAboveC;
   const float fraction = headroomC / (heatHoldBandBelowC + heatHoldMarginAboveC);
@@ -312,8 +331,7 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
   calibrationHolding = false;
   mode = calibration ? Mode::HeatCalibration : Mode::Heat;
   previousHoldQuietC = quietTemperatureC;
-  maintenancePulseMs = calibration ? 0.0f :
-      fmaxf(0.0f, fminf(normalHeatMaxOnMs(), maintenanceMsPerDegree * (targetC - quietTemperatureC)));
+  maintenancePulseMs = calibration ? 0.0f : initialMaintenancePulseMs();
   heatPulseMs = controlledHeatPulseMs(0.0f);
   report(calibration ? "Calibration target %.1f C on NTC | Stop if contact probe reaches 40 C\n"
                      : "Heat target %.1f C for up to 30 minutes\n", targetC);
