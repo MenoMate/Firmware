@@ -30,7 +30,6 @@ constexpr float heatResetC = 38.0f;
 constexpr float heatHoldBandBelowC = 0.5f;
 constexpr float heatHoldMarginAboveC = 0.2f;
 constexpr float heatWarmupFullBelowC = 1.0f;
-constexpr float calibrationResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 600;
 constexpr uint32_t heatHoldMaxOnMs = 300;
 constexpr uint32_t heatWarmupMaxOnMs = 360;
@@ -81,7 +80,6 @@ bool motorReady = false;
 bool heaterOn = false;
 bool sampledHeaterOn = false;
 bool traceNtc = false;
-bool calibrationHeatDemand = false;
 bool calibrationHolding = false;
 uint8_t motorDuty = 0;
 uint8_t motorLevel = 0;  // Start at the lowest selected intensity.
@@ -138,7 +136,6 @@ void setHeaterOutput(bool on, uint32_t now) {
 
 void stopOutputs(const char* reason) {
   setHeaterOutput(false, millis());
-  calibrationHeatDemand = false;
   heatPulseMs = 0;
   calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
@@ -188,6 +185,8 @@ bool freshQuietTemperature(uint32_t now) {
 }
 
 uint32_t controlledHeatPulseMs() {
+  if (mode == Mode::HeatCalibration && !calibrationHolding) return heatHoldMaxOnMs;
+
   const float errorC = targetC - quietTemperatureC;
   if (errorC <= heatHoldBandBelowC) {
     const float fraction = (errorC + heatHoldMarginAboveC) /
@@ -196,7 +195,8 @@ uint32_t controlledHeatPulseMs() {
   }
   const float fraction = (errorC - heatHoldBandBelowC) /
       (heatWarmupFullBelowC - heatHoldBandBelowC);
-  return lroundf(heatHoldMaxOnMs + (heatWarmupMaxOnMs - heatHoldMaxOnMs) * fminf(1.0f, fraction));
+  const uint32_t maxOnMs = mode == Mode::HeatCalibration ? heatHoldMaxOnMs : heatWarmupMaxOnMs;
+  return lroundf(heatHoldMaxOnMs + (maxOnMs - heatHoldMaxOnMs) * fminf(1.0f, fraction));
 }
 
 const char* modeName() {
@@ -265,10 +265,9 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
   }
   targetC = setpointC;
   sessionStarted = windowStarted = now;
-  heatPulseMs = calibration ? 0 : controlledHeatPulseMs();
-  calibrationHeatDemand = false;
   calibrationHolding = false;
   mode = calibration ? Mode::HeatCalibration : Mode::Heat;
+  heatPulseMs = controlledHeatPulseMs();
   report(calibration ? "Calibration target %.1f C on NTC | Stop if contact probe reaches 40 C\n"
                      : "Heat target %.1f C for up to 90 seconds\n", targetC);
 }
@@ -316,6 +315,7 @@ void updateHeat(uint32_t now) {
     } else if (quietTemperatureC >= targetC) {
       calibrationHolding = true;
       calibrationHoldStarted = now;
+      heatPulseMs = 0;
       report("Calibration hold started | Record paired readings for 60 seconds\n");
     }
   } else if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
@@ -332,22 +332,16 @@ void updateHeat(uint32_t now) {
     if (elapsed < combinedHeaterDelayMs) return;
   }
 
-  if (mode == Mode::HeatCalibration) {
-    if (quietTemperatureC >= targetC) calibrationHeatDemand = false;
-    if (quietTemperatureC <= targetC - calibrationResumeMarginC) calibrationHeatDemand = true;
-  }
   const uint32_t cycleMs = regulated ? heatCycleMs : probeCycleMs;
   const uint32_t overdue = now - windowStarted;
   if (overdue >= cycleMs) {
     windowStarted += overdue / cycleMs * cycleMs;
-    if (mode == Mode::Heat) {
+    if (regulated) {
       // Plan one pulse per window. Skip it if a delayed update left the previous pulse on.
       heatPulseMs = heaterOn ? 0 : controlledHeatPulseMs();
     }
   }
-  uint32_t maxOnMs = probeMaxOnMs;
-  if (mode == Mode::Heat) maxOnMs = heatPulseMs;
-  if (mode == Mode::HeatCalibration) maxOnMs = calibrationHeatDemand ? heatHoldMaxOnMs : 0;
+  const uint32_t maxOnMs = regulated ? heatPulseMs : probeMaxOnMs;
   const bool shouldHeat = now - windowStarted < maxOnMs;
   if (shouldHeat != heaterOn) {
     setHeaterOutput(shouldHeat, now);
