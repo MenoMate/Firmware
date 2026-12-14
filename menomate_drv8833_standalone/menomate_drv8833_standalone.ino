@@ -27,10 +27,13 @@ constexpr float calibrationTargetC = 37.0f;
 constexpr float heatTripC = 43.0f;
 constexpr float diagnosticTripC = 41.0f;
 constexpr float heatResetC = 38.0f;
-constexpr float heatTaperBandC = 0.75f;
+constexpr float heatHoldBandBelowC = 0.5f;
+constexpr float heatHoldMarginAboveC = 0.2f;
+constexpr float heatWarmupFullBelowC = 1.0f;
 constexpr float calibrationResumeMarginC = 0.75f;
 constexpr uint32_t heatCycleMs = 600;
-constexpr uint32_t heatMaxOnMs = 300;  // At most 50% output in each window.
+constexpr uint32_t heatHoldMaxOnMs = 300;
+constexpr uint32_t heatWarmupMaxOnMs = 360;
 constexpr uint32_t probeCycleMs = 2000;
 constexpr uint32_t probeMaxOnMs = 1000;
 constexpr uint32_t ntcQuietMs = 100;
@@ -49,6 +52,8 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
+static_assert(heatCycleMs - heatWarmupMaxOnMs > ntcQuietMs + sampleIntervalMs,
+              "Warm-up needs an off window long enough for a settled ADC sample.");
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
 constexpr uint8_t waveFloorPercent = 90;  // Relative to the selected duty.
@@ -147,6 +152,9 @@ void stopOutputs(const char* reason) {
 void tripHeat(const char* reason) {
   heatFault = reason;
   stopOutputs(reason);
+  report("Heat trip sample | %lu ms | %.0f mV | raw %.2f C | off-sample %.2f C | sampled heater %s +%lu ms\n",
+         static_cast<unsigned long>(lastSample), sensorMv, temperatureC, quietTemperatureC,
+         sampledHeaterOn ? "on" : "off", static_cast<unsigned long>(sampledHeaterAgeMs));
 }
 
 void sampleNtc() {
@@ -180,8 +188,15 @@ bool freshQuietTemperature(uint32_t now) {
 }
 
 uint32_t controlledHeatPulseMs() {
-  const float fraction = (targetC - quietTemperatureC) / heatTaperBandC;
-  return lroundf(heatMaxOnMs * fminf(1.0f, fmaxf(0.0f, fraction)));
+  const float errorC = targetC - quietTemperatureC;
+  if (errorC <= heatHoldBandBelowC) {
+    const float fraction = (errorC + heatHoldMarginAboveC) /
+        (heatHoldBandBelowC + heatHoldMarginAboveC);
+    return lroundf(heatHoldMaxOnMs * fmaxf(0.0f, fraction));
+  }
+  const float fraction = (errorC - heatHoldBandBelowC) /
+      (heatWarmupFullBelowC - heatHoldBandBelowC);
+  return lroundf(heatHoldMaxOnMs + (heatWarmupMaxOnMs - heatHoldMaxOnMs) * fminf(1.0f, fraction));
 }
 
 const char* modeName() {
@@ -332,7 +347,7 @@ void updateHeat(uint32_t now) {
   }
   uint32_t maxOnMs = probeMaxOnMs;
   if (mode == Mode::Heat) maxOnMs = heatPulseMs;
-  if (mode == Mode::HeatCalibration) maxOnMs = calibrationHeatDemand ? heatMaxOnMs : 0;
+  if (mode == Mode::HeatCalibration) maxOnMs = calibrationHeatDemand ? heatHoldMaxOnMs : 0;
   const bool shouldHeat = now - windowStarted < maxOnMs;
   if (shouldHeat != heaterOn) {
     setHeaterOutput(shouldHeat, now);
