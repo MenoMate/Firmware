@@ -32,6 +32,9 @@ constexpr float heatHoldMarginAboveC = 0.2f;
 constexpr float heatTrendDeadbandC = 0.04f;
 constexpr float heatTrendFullC = 0.08f;
 constexpr float heatTrendMaxTrimMs = 40.0f;
+constexpr float maintenanceMsPerDegree = 21.0f;
+constexpr float maintenanceIncreaseMs = 2.0f;
+constexpr float maintenanceDecreaseMs = 4.0f;
 constexpr uint32_t heatCycleMs = 600;
 constexpr uint32_t heatPulseSlotMs = 30;
 constexpr uint32_t heatPulseSlots = 15;
@@ -43,7 +46,8 @@ constexpr uint32_t probeCycleMs = 2000;
 constexpr uint32_t probeMaxOnMs = 1000;
 constexpr uint32_t ntcQuietMs = 100;
 constexpr uint32_t quietSampleStaleMs = 700;
-constexpr uint32_t heatSessionMs = 90000;
+constexpr uint32_t heatSessionMs = 30 * 60 * 1000;
+constexpr uint32_t comparisonWarmupMs = 90000;
 constexpr uint32_t bleHeatLeaseMs = 1500;
 constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
@@ -107,6 +111,7 @@ float resistanceOhms = NAN;
 float temperatureC = NAN;
 float quietTemperatureC = NAN;
 float previousHoldQuietC = NAN;
+float maintenancePulseMs = 0.0f;
 bool sensorValid = false;
 
 // Send whole, short messages only when the USB buffer has room.
@@ -198,19 +203,26 @@ bool freshQuietTemperature(uint32_t now) {
   return isfinite(quietTemperatureC) && now - lastQuietSample <= quietSampleStaleMs;
 }
 
+uint32_t normalHeatMaxOnMs() {
+  return targetC == MotorBenchBle::maxHeatTarget ? highHeatWarmupMaxOnMs : heatWarmupMaxOnMs;
+}
+
 uint32_t controlledHeatPulseMs(float trendC) {
   if (mode == Mode::HeatCalibration && !calibrationHolding) return heatHoldMaxOnMs;
   if (quietTemperatureC >= targetC + heatHoldMarginAboveC) return 0;
 
   const bool comparison = mode == Mode::HeatCalibration;
-  const uint32_t maxOnMs = comparison ? heatHoldMaxOnMs :
-      (targetC == MotorBenchBle::maxHeatTarget ? highHeatWarmupMaxOnMs : heatWarmupMaxOnMs);
+  const uint32_t maxOnMs = comparison ? heatHoldMaxOnMs : normalHeatMaxOnMs();
   const float errorC = targetC - quietTemperatureC;
   if (errorC >= heatHoldBandBelowC) return maxOnMs;
 
   const float headroomC = errorC + heatHoldMarginAboveC;
   const float fraction = headroomC / (heatHoldBandBelowC + heatHoldMarginAboveC);
   float pulseMs = maxOnMs * fraction;
+  if (!comparison) {
+    const float maintenanceScale = fminf(1.0f, headroomC / heatHoldMarginAboveC);
+    pulseMs = fmaxf(pulseMs, maintenancePulseMs * maintenanceScale);
+  }
   if (!comparison && fabsf(trendC) > heatTrendDeadbandC) {
     const float trendFraction = fminf(1.0f, (fabsf(trendC) - heatTrendDeadbandC) /
         (heatTrendFullC - heatTrendDeadbandC));
@@ -300,9 +312,11 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
   calibrationHolding = false;
   mode = calibration ? Mode::HeatCalibration : Mode::Heat;
   previousHoldQuietC = quietTemperatureC;
+  maintenancePulseMs = calibration ? 0.0f :
+      fmaxf(0.0f, fminf(normalHeatMaxOnMs(), maintenanceMsPerDegree * (targetC - quietTemperatureC)));
   heatPulseMs = controlledHeatPulseMs(0.0f);
   report(calibration ? "Calibration target %.1f C on NTC | Stop if contact probe reaches 40 C\n"
-                     : "Heat target %.1f C for up to 90 seconds\n", targetC);
+                     : "Heat target %.1f C for up to 30 minutes\n", targetC);
 }
 
 void startHeatProbe(uint32_t now, bool combined) {
@@ -342,7 +356,7 @@ void updateHeat(uint32_t now) {
         stopOutputs("Calibration hold complete");
         return;
       }
-    } else if (elapsed >= heatSessionMs) {
+    } else if (elapsed >= comparisonWarmupMs) {
       stopOutputs("Calibration warm-up timed out");
       return;
     } else if (quietTemperatureC >= targetC) {
@@ -373,6 +387,14 @@ void updateHeat(uint32_t now) {
       // A new pulse requires a settled reading taken after the previous pulse.
       const float trendC = overdue - cycleMs < cycleMs && isfinite(previousHoldQuietC) ?
           quietTemperatureC - previousHoldQuietC : 0.0f;
+      if (mode == Mode::Heat && heaterOffSampleReady) {
+        const float errorC = targetC - quietTemperatureC;
+        if (errorC > heatTrendDeadbandC && errorC < heatHoldBandBelowC) {
+          maintenancePulseMs = fminf(normalHeatMaxOnMs(), maintenancePulseMs + maintenanceIncreaseMs);
+        } else if (errorC < -heatTrendDeadbandC) {
+          maintenancePulseMs = fmaxf(0.0f, maintenancePulseMs - maintenanceDecreaseMs);
+        }
+      }
       heatPulseMs = heaterOffSampleReady ? controlledHeatPulseMs(trendC) : 0;
       previousHoldQuietC = heaterOffSampleReady ? quietTemperatureC : NAN;
     }
