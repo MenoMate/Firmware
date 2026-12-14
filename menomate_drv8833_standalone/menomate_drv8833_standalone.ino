@@ -33,6 +33,7 @@ constexpr float heatWarmupFullBelowC = 1.0f;
 constexpr uint32_t heatCycleMs = 600;
 constexpr uint32_t heatHoldMaxOnMs = 300;
 constexpr uint32_t heatWarmupMaxOnMs = 360;
+constexpr uint32_t highHeatWarmupMaxOnMs = 420;
 constexpr uint32_t probeCycleMs = 2000;
 constexpr uint32_t probeMaxOnMs = 1000;
 constexpr uint32_t ntcQuietMs = 100;
@@ -51,7 +52,7 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
-static_assert(heatCycleMs - heatWarmupMaxOnMs > ntcQuietMs + sampleIntervalMs,
+static_assert(heatCycleMs - highHeatWarmupMaxOnMs > ntcQuietMs,
               "Warm-up needs an off window long enough for a settled ADC sample.");
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
@@ -78,6 +79,7 @@ bool usesQuietTemperature() {
 const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
+bool heaterOffSampleReady = false;
 bool sampledHeaterOn = false;
 bool traceNtc = false;
 bool calibrationHolding = false;
@@ -130,7 +132,10 @@ bool setMotorDuty(uint8_t duty) {
 
 void setHeaterOutput(bool on, uint32_t now) {
   digitalWrite(heaterPin, on ? HIGH : LOW);
-  if (on != heaterOn) heaterChangedAt = now;
+  if (on != heaterOn) {
+    heaterChangedAt = now;
+    heaterOffSampleReady = false;
+  }
   heaterOn = on;
 }
 
@@ -177,6 +182,7 @@ void sampleNtc() {
   if (!sampledHeaterOn && sampledHeaterAgeMs >= ntcQuietMs) {
     quietTemperatureC = sensorValid ? temperatureC : NAN;
     lastQuietSample = lastSample;
+    heaterOffSampleReady = sensorValid;
   }
 }
 
@@ -195,7 +201,9 @@ uint32_t controlledHeatPulseMs() {
   }
   const float fraction = (errorC - heatHoldBandBelowC) /
       (heatWarmupFullBelowC - heatHoldBandBelowC);
-  const uint32_t maxOnMs = mode == Mode::HeatCalibration ? heatHoldMaxOnMs : heatWarmupMaxOnMs;
+  uint32_t maxOnMs = heatWarmupMaxOnMs;
+  if (mode == Mode::HeatCalibration) maxOnMs = heatHoldMaxOnMs;
+  if (mode == Mode::Heat && targetC == MotorBenchBle::maxHeatTarget) maxOnMs = highHeatWarmupMaxOnMs;
   return lroundf(heatHoldMaxOnMs + (maxOnMs - heatHoldMaxOnMs) * fminf(1.0f, fraction));
 }
 
@@ -255,7 +263,7 @@ void startControlledHeat(float setpointC, uint32_t now, bool calibration) {
     return;
   }
   if (!canStartHeat(now, !calibration)) return;
-  if (!freshQuietTemperature(now)) {
+  if (!heaterOffSampleReady || !freshQuietTemperature(now)) {
     report("Heat start blocked: wait for a valid heater-off NTC sample.\n");
     return;
   }
@@ -337,8 +345,8 @@ void updateHeat(uint32_t now) {
   if (overdue >= cycleMs) {
     windowStarted += overdue / cycleMs * cycleMs;
     if (regulated) {
-      // Plan one pulse per window. Skip it if a delayed update left the previous pulse on.
-      heatPulseMs = heaterOn ? 0 : controlledHeatPulseMs();
+      // A new pulse requires a settled reading taken after the previous pulse.
+      heatPulseMs = heaterOffSampleReady ? controlledHeatPulseMs() : 0;
     }
   }
   const uint32_t maxOnMs = regulated ? heatPulseMs : probeMaxOnMs;
@@ -495,7 +503,9 @@ void loop() {
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
     tripHeat("NTC sample expired");
   }
-  if (now - lastSample >= sampleIntervalMs) sampleNtc();
+  const bool settledSampleDue = usesQuietTemperature() && !heaterOn && !heaterOffSampleReady &&
+      now - heaterChangedAt >= ntcQuietMs;
+  if (settledSampleDue || now - lastSample >= sampleIntervalMs) sampleNtc();
 
   now = millis();
   if (isHeatingMode()) updateHeat(now);
