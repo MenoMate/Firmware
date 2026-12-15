@@ -81,6 +81,7 @@ constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
 constexpr uint8_t recoverySamplesRequired = 3;
+constexpr float recoverySpanC = 0.5f;
 static_assert(standardColdMaxOnMs <= heatPulseSlotMs * heatPulseSlots &&
                   highHeatWarmupMaxOnMs <= heatPulseSlotMs * boostPulseSlots,
               "The maximum on-time must fit in the pulse phase.");
@@ -111,6 +112,8 @@ bool usesQuietTemperature() {
 const char* heatFault = nullptr;
 bool recoverableNtcFault = false;
 uint8_t recoverySamples = 0;
+float recoveryMinC = 0;
+float recoveryMaxC = 0;
 bool motorReady = false;
 bool heaterOn = false;
 bool heaterOffSampleReady = false;
@@ -227,7 +230,15 @@ void sampleNtc() {
     heaterOffSampleReady = sensorValid;
   }
   if (recoverableNtcFault) {
-    if (heaterOffSampleReady && sensorValid && temperatureC <= heatResetC) {
+    if (heaterOffSampleReady && sensorValid && temperatureC < heatTripC) {
+      if (recoverySamples == 0 ||
+          fmaxf(recoveryMaxC, temperatureC) - fminf(recoveryMinC, temperatureC) > recoverySpanC) {
+        recoverySamples = 0;
+        recoveryMinC = recoveryMaxC = temperatureC;
+      } else {
+        recoveryMinC = fminf(recoveryMinC, temperatureC);
+        recoveryMaxC = fmaxf(recoveryMaxC, temperatureC);
+      }
       if (++recoverySamples >= recoverySamplesRequired) {
         heatFault = nullptr;
         recoverableNtcFault = false;

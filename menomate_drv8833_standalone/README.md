@@ -74,7 +74,7 @@ Normal heat seeds a bounded maintenance estimate from the start-to-target gap or
 3. Tap **Stop** or press BOOT on the wearable to stop the active session. Keep the physical power switch accessible. The firmware stops on disconnect or after 1.5 seconds without a keepalive. A new session requires an explicit start.
 4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. The app reports an error if the Android service cannot start. USB diagnostics remain available for commissioning. The device advertises when powered and disconnected. Controls become available after Bluetooth authentication. Heat and vibration run one at a time with a 30-minute cap each. Heat also requires verified cutoff and sensor calibration.
 
-If the NTC becomes invalid or stale, the heater stops. Once three consecutive settled readings are valid at or below 38 °C, a new heat session can be started. Overtemperature faults still require manual clearing.
+If the NTC becomes invalid or stale, the heater stops. Once three consecutive settled readings are valid, below the 43 °C firmware trip, and span no more than 0.5 °C, a new heat session can be started. Overtemperature faults still require manual clearing.
 
 Heat settings are thermistor targets. Validate the hottest skin-facing point and independent cutoff with the assembled enclosure and intended power supply before body contact.
 
