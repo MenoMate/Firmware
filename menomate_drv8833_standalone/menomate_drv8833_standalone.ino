@@ -28,6 +28,8 @@ constexpr float heatTripC = 43.0f;
 constexpr float diagnosticTripC = 41.0f;
 constexpr float heatResetC = 38.0f;
 constexpr float heatHoldBandBelowC = 0.5f;
+constexpr float normalHoldBandBelowC = 0.25f;
+constexpr float normalHoldTransitionStartC = 0.65f;
 constexpr float heatHoldMarginAboveC = 0.2f;
 constexpr float heatTrendDeadbandC = 0.04f;
 constexpr float heatTrendFullC = 0.08f;
@@ -219,7 +221,7 @@ float initialMaintenancePulseMs() {
       ? maintenanceAt35C + (targetC - 35.0f) * (maintenanceAt38C - maintenanceAt35C) / 3.0f
       : maintenanceAt38C + (targetC - 38.0f) * (maintenanceAt42C - maintenanceAt38C) / 4.0f;
   const float startGapMs = maintenanceMsPerDegree * (targetC - quietTemperatureC);
-  return fminf(normalHeatMaxOnMs(), fmaxf(nominalMs, startGapMs));
+  return fminf(heatHoldMaxOnMs, fmaxf(nominalMs, startGapMs));
 }
 
 uint32_t controlledHeatPulseMs(float trendC) {
@@ -227,31 +229,36 @@ uint32_t controlledHeatPulseMs(float trendC) {
   if (quietTemperatureC >= targetC + heatHoldMarginAboveC) return 0;
 
   const bool comparison = mode == Mode::HeatCalibration;
-  const uint32_t maxOnMs = comparison ? heatHoldMaxOnMs : normalHeatMaxOnMs();
   const float errorC = targetC - quietTemperatureC;
-  if (errorC >= heatHoldBandBelowC) {
-    if (comparison || errorC <= warmupBoostStartErrorC) return maxOnMs;
-    const float boost = fminf(1.0f, (errorC - warmupBoostStartErrorC) /
-        (warmupBoostFullErrorC - warmupBoostStartErrorC));
-    return lroundf(maxOnMs + (highHeatWarmupMaxOnMs - maxOnMs) * boost);
+  const float headroomC = errorC + heatHoldMarginAboveC;
+  if (comparison) {
+    const float fraction = fminf(1.0f, headroomC / (heatHoldBandBelowC + heatHoldMarginAboveC));
+    return lroundf(heatHoldMaxOnMs * fraction);
   }
 
-  const float headroomC = errorC + heatHoldMarginAboveC;
-  const float fraction = headroomC / (heatHoldBandBelowC + heatHoldMarginAboveC);
-  float pulseMs = maxOnMs * fraction;
-  if (!comparison) {
-    const float maintenanceScale = fminf(1.0f, headroomC / heatHoldMarginAboveC);
-    pulseMs = fmaxf(pulseMs, maintenancePulseMs * maintenanceScale);
+  if (errorC >= normalHoldBandBelowC) {
+    const uint32_t maxOnMs = normalHeatMaxOnMs();
+    const float boost = fmaxf(0.0f, fminf(1.0f, (errorC - warmupBoostStartErrorC) /
+        (warmupBoostFullErrorC - warmupBoostStartErrorC)));
+    const float warmupPulseMs = maxOnMs + (highHeatWarmupMaxOnMs - maxOnMs) * boost;
+    const float transition = fminf(1.0f, (errorC - normalHoldBandBelowC) /
+        (normalHoldTransitionStartC - normalHoldBandBelowC));
+    return lroundf(heatHoldMaxOnMs + (warmupPulseMs - heatHoldMaxOnMs) * transition);
   }
-  if (!comparison && fabsf(trendC) > heatTrendDeadbandC) {
+
+  const float holdFraction = fmaxf(0.0f, errorC / normalHoldBandBelowC);
+  const float aboveTargetScale = fminf(1.0f, headroomC / heatHoldMarginAboveC);
+  float pulseMs = (maintenancePulseMs + (heatHoldMaxOnMs - maintenancePulseMs) *
+      holdFraction) * aboveTargetScale;
+  if (fabsf(trendC) > heatTrendDeadbandC) {
     const float trendFraction = fminf(1.0f, (fabsf(trendC) - heatTrendDeadbandC) /
         (heatTrendFullC - heatTrendDeadbandC));
     // Fade out the trim at both edges so it cannot change either endpoint.
-    const float bandScale = fminf(1.0f, fminf(headroomC / heatHoldMarginAboveC,
-        (heatHoldBandBelowC - errorC) / heatHoldBandBelowC));
+    const float bandScale = fminf(aboveTargetScale,
+        (normalHoldBandBelowC - errorC) / normalHoldBandBelowC);
     pulseMs -= copysignf(heatTrendMaxTrimMs * trendFraction * bandScale, trendC);
   }
-  return lroundf(fmaxf(0.0f, fminf(static_cast<float>(maxOnMs), pulseMs)));
+  return lroundf(fmaxf(0.0f, fminf(static_cast<float>(heatHoldMaxOnMs), pulseMs)));
 }
 
 bool isDistributedHeatOn(uint32_t elapsedMs, uint32_t onTimeMs) {
@@ -409,7 +416,7 @@ void updateHeat(uint32_t now) {
       if (mode == Mode::Heat && heaterOffSampleReady) {
         const float errorC = targetC - quietTemperatureC;
         if (errorC > heatTrendDeadbandC && errorC < heatHoldBandBelowC) {
-          maintenancePulseMs = fminf(normalHeatMaxOnMs(), maintenancePulseMs + maintenanceIncreaseMs);
+          maintenancePulseMs = fminf(heatHoldMaxOnMs, maintenancePulseMs + maintenanceIncreaseMs);
         } else if (errorC < -heatTrendDeadbandC) {
           maintenancePulseMs = fmaxf(0.0f, maintenancePulseMs - maintenanceDecreaseMs);
         }
