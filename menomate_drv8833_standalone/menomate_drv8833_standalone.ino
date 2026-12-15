@@ -14,7 +14,7 @@ constexpr int motorPin = 5;   // IN3. IN4 is grounded.
 constexpr int ntcPin = 0;
 constexpr int controlButtonPin = 9;  // SuperMini BOOT, read only after startup.
 constexpr uint32_t controlPressMs = 30;
-constexpr uint32_t pairPressMs = 1200;
+constexpr uint32_t enableHeatPressMs = 1200;
 
 // Update these from the reference measurements before enabling powered heat.
 constexpr float dividerMv = 3300.0f;
@@ -515,10 +515,10 @@ bool updateControlButton(uint32_t now, bool bleOwnsControls) {
     controlButtonHandled = true;
     stopOutputs("Wearable button stop");
   }
-  if (!controlButtonHandled && mode == Mode::Off && !bleOwnsControls &&
-      now - controlButtonPressedAt >= pairPressMs) {
+  if (!controlButtonHandled && mode == Mode::Off && bleOwnsControls &&
+      now - controlButtonPressedAt >= enableHeatPressMs) {
     controlButtonHandled = true;
-    motorBle.arm(cutoffVerified && ntcCalibrated);
+    if (cutoffVerified && ntcCalibrated) motorBle.enableHeatForConnection();
   }
   return true;
 }
@@ -528,23 +528,13 @@ void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | l BLE motor | q BLE heat | r clear fault\n",
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | r clear fault\n",
            calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
   } else if (command == 'v') {
     traceNtc = !traceNtc;
     report("NTC trace %s\n", traceNtc ? "on (100 ms)" : "off (1 second)");
-  } else if (command == 'l' || command == 'q') {
-    const bool allowHeat = command == 'q';
-    if (allowHeat && !cutoffVerified) {
-      report("BLE heat locked. Verify the independent cutoff first.\n");
-    } else if (mode == Mode::Off && !bleOwnsControls && motorBle.arm(allowHeat)) {
-      report(allowHeat ? "BLE heat bench armed for 60 seconds. Keep the pad off-body.\n"
-                       : "BLE motor bench armed for 60 seconds. Scan in Device.\n");
-    } else {
-      report("BLE already armed, connected, or an output is active.\n");
-    }
   } else if (bleOwnsControls) {
     if (command != '\r' && command != '\n') {
       report("Actuator commands are locked to the BLE bench. s stops outputs.\n");
@@ -604,12 +594,12 @@ void setup() {
   Serial.setTxTimeoutMs(0);
   heaterChangedAt = millis();
   sampleNtc();
+  motorBle.begin();
 }
 
 void loop() {
+  const auto bleEvents = motorBle.poll();
   uint32_t now = millis();
-  const auto bleEvents = motorBle.poll(now);
-  now = millis();
   const bool buttonDown = updateControlButton(now, bleEvents.ownsControls);
   if (bleEvents.stop || (bleOwnsSession && !bleEvents.ownsControls)) {
     stopOutputs("BLE stop or disconnect");

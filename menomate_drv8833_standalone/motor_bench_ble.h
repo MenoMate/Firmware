@@ -22,40 +22,32 @@ class MotorBenchBle {
     uint32_t lastHeatContact;
   };
 
-  bool arm(bool allowHeat = false) {
-    if (server_ == nullptr) setupService();
-    portENTER_CRITICAL(&lock_);
-    const bool idle = connection_ == noConnection && !armed_;
-    if (idle) {
-      armedAt_ = millis();
-      armed_ = true;
-      heatArmed_ = allowHeat;
-    }
-    portEXIT_CRITICAL(&lock_);
-    if (idle) server_->startAdvertising();
-    return idle;
+  void begin() {
+    setupService();
+    server_->startAdvertising();
   }
 
-  Events poll(uint32_t now) {
-    uint16_t rejected;
-    bool expired;
+  void enableHeatForConnection() {
     portENTER_CRITICAL(&lock_);
-    expired = armed_ && now - armedAt_ >= discoveryMs;
-    if (expired) {
-      armed_ = false;
-      heatArmed_ = false;
-    }
-    Events result{armed_ || connection_ != noConnection, stopPending_,
+    heatArmed_ = connection_ != noConnection;
+    portEXIT_CRITICAL(&lock_);
+  }
+
+  Events poll() {
+    portENTER_CRITICAL(&lock_);
+    Events result{connection_ != noConnection, stopPending_,
                   pendingPattern_, pendingLevel_, heatArmed_, pendingHeat_,
                   pendingCustomTarget_, lastHeatContact_};
+    const bool advertise = restartAdvertising_ && connection_ == noConnection;
+    restartAdvertising_ = false;
     stopPending_ = false;
     pendingPattern_ = 0;
     pendingHeat_ = 0;
-    rejected = rejected_;
+    const uint16_t rejected = rejected_;
     rejected_ = noConnection;
     portEXIT_CRITICAL(&lock_);
-    if (expired) BLEDevice::getAdvertising()->stop();
     if (rejected != noConnection) server_->disconnect(rejected);
+    if (advertise) server_->startAdvertising();
     return result;
   }
 
@@ -85,7 +77,6 @@ class MotorBenchBle {
  private:
   static constexpr uint8_t magic = 0x4d;
   static constexpr uint8_t version = 4;
-  static constexpr uint32_t discoveryMs = 60000;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
   static constexpr const char* commandUuid = "00000002-e099-4d24-a5e9-1152a2818987";
@@ -154,11 +145,10 @@ class MotorBenchBle {
   }
 
   void connected(uint16_t id) {
-    const uint32_t now = millis();
     portENTER_CRITICAL(&lock_);
-    if (armed_ && now - armedAt_ < discoveryMs && connection_ == noConnection) {
+    if (connection_ == noConnection) {
       connection_ = id;
-      armed_ = false;
+      restartAdvertising_ = false;
     } else {
       rejected_ = id;
     }
@@ -173,6 +163,7 @@ class MotorBenchBle {
       pendingHeat_ = 0;
       heatArmed_ = false;
       stopPending_ = true;
+      restartAdvertising_ = true;
     }
     portEXIT_CRITICAL(&lock_);
   }
@@ -223,10 +214,9 @@ class MotorBenchBle {
   portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   uint16_t connection_ = noConnection;
   uint16_t rejected_ = noConnection;
-  bool armed_ = false;
+  bool restartAdvertising_ = false;
   bool heatArmed_ = false;
   bool stopPending_ = false;
-  uint32_t armedAt_ = 0;
   uint32_t lastStatus_ = 0;
   uint8_t pendingPattern_ = 0;
   uint8_t pendingLevel_ = 1;

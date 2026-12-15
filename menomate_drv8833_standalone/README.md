@@ -20,8 +20,6 @@ Motor goes across OUT3 and OUT4. The heater and independent NC cutoff go in seri
 | `?` | List commands |
 | `n` | Show sensor voltage, resistance, temperature, output state and fault |
 | `v` | Toggle the 100 ms NTC trace. Send again to return to one line per second. |
-| `l` | Open a 60-second BLE discovery window for one phone when the outputs are off. |
-| `q` | Open a 60-second BLE discovery window that also permits off-body heat tests after verifying the independent cutoff. |
 | `m` / `w` / `p` / `g` | Five seconds of steady, wave, pulse or grain vibration |
 | `t` | Diagnostic motor pulse at 100% duty for 250 ms. Use it with a current-limited supply at the motor's verified voltage. |
 | `+` / `-` | Raise or lower vibration level. After startup, the selected duty sets the peak for every pattern at 75%, 85%, or 95%. |
@@ -71,10 +69,10 @@ Normal heat seeds a bounded maintenance estimate from the start-to-target gap or
 
 ## Phone controls
 
-1. Power on the wearable. With the outputs idle and the phone disconnected, hold the SuperMini **BOOT** button for about 1.2 seconds. Release the button before starting a session. Press BOOT only after startup because holding it during reset selects the bootloader.
-2. In **Device**, scan or connect to the saved **MenoMate-Wearable** within 60 seconds. Set a heat target or choose a vibration pattern and intensity. Heat and vibration run one at a time. Heat and vibration each have a 30-minute cap. Heat requires the installed cutoff and thermistor calibration to be verified in firmware.
+1. Power on the wearable. In **Device**, scan or connect to the saved **MenoMate-Wearable**. It is discoverable whenever it is powered and disconnected.
+2. To enable heat for this connection, hold **BOOT** for about 1.2 seconds while connected and idle, then release it and choose a heat target in the app. Press BOOT only after startup because holding it during reset selects the bootloader. Heat and vibration run one at a time and each has a 30-minute cap. Heat requires the installed cutoff and thermistor calibration to be verified in firmware.
 3. Tap **Stop** or press BOOT on the wearable to stop the active session. Keep the physical power switch accessible. The firmware stops on disconnect or after 1.5 seconds without a keepalive. A new session requires an explicit start.
-4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. If the service cannot start, keep the app in the foreground. USB diagnostics remain available for commissioning. Local pairing requires a button press or a USB command and is not authenticated.
+4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. If the service cannot start, keep the app in the foreground. USB diagnostics remain available for commissioning. A phone can connect without local action, and heat permission clears on disconnect.
 
 Heat settings are thermistor targets. Validate the hottest skin-facing point and independent cutoff with the assembled enclosure and intended power supply before body contact.
 
