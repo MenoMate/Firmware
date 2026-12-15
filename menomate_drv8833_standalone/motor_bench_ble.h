@@ -75,7 +75,7 @@ class MotorBenchBle {
 
  private:
   static constexpr uint8_t magic = 0x4d;
-  static constexpr uint8_t version = 5;
+  static constexpr uint8_t version = 6;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
   static constexpr const char* commandUuid = "00000002-e099-4d24-a5e9-1152a2818987";

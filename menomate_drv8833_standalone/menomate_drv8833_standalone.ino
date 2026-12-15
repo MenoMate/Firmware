@@ -96,6 +96,12 @@ constexpr uint8_t grainEnvelope[] = {100, 60, 90, 65, 100, 80, 55, 90};
 enum class Mode { Off, Heat, HeatCalibration, HeatProbe, CombinedProbe, Steady, Wave, Pulse, Grain, MotorTest };
 
 Mode mode = Mode::Off;
+Mode bleMotorMode = Mode::Off;
+uint32_t bleMotorStarted = 0;
+
+bool hasActiveOutputs() {
+  return mode != Mode::Off || bleMotorMode != Mode::Off;
+}
 MotorBenchBle motorBle;
 bool bleOwnsSession = false;
 uint8_t bleHeatSelection = 0;
@@ -188,6 +194,7 @@ void stopOutputs(const char* reason) {
   calibrationHolding = false;
   bool motorStopped = setMotorDuty(0);
   mode = Mode::Off;
+  bleMotorMode = Mode::Off;
   bleOwnsSession = false;
   bleHeatSelection = 0;
   targetC = 0.0f;
@@ -318,9 +325,9 @@ bool isDistributedHeatOn(uint32_t elapsedMs, uint32_t onTimeMs) {
 }
 
 const char* modeName() {
-  switch (mode) {
+  switch (mode == Mode::Off ? bleMotorMode : mode) {
     case Mode::Off: return "off";
-    case Mode::Heat: return "heat";
+    case Mode::Heat: return bleMotorMode == Mode::Off ? "heat" : "heat + vibration";
     case Mode::HeatCalibration: return calibrationHolding ? "calibration hold" : "calibration warm-up";
     case Mode::HeatProbe: return "heat probe";
     case Mode::CombinedProbe: return "combined probe";
@@ -486,8 +493,10 @@ void updateHeat(uint32_t now) {
 }
 
 void updateMotor(uint32_t now) {
-  const uint32_t elapsed = now - sessionStarted;
-  if (mode == Mode::MotorTest) {
+  const bool viaBle = bleMotorMode != Mode::Off;
+  const Mode pattern = viaBle ? bleMotorMode : mode;
+  const uint32_t elapsed = now - (viaBle ? bleMotorStarted : sessionStarted);
+  if (pattern == Mode::MotorTest) {
     if (elapsed >= motorKickMs) {
       stopOutputs("Motor diagnostic ended");
     } else if (!setMotorDuty(255)) {
@@ -495,7 +504,7 @@ void updateMotor(uint32_t now) {
     }
     return;
   }
-  if (elapsed >= (bleOwnsSession ? wearableSessionMs : motorSessionMs)) {
+  if (elapsed >= (viaBle ? wearableSessionMs : motorSessionMs)) {
     stopOutputs("Motor session ended");
     return;
   }
@@ -507,9 +516,9 @@ void updateMotor(uint32_t now) {
     const uint8_t rampPeak = motorLevels[motorLevel == 0 ? 1 : motorLevel];
     const uint32_t rampElapsed = elapsed < motorRampMs ? elapsed : motorRampMs;
     duty = startDuty + (rampPeak - startDuty) * rampElapsed / motorRampMs;
-  } else if (mode == Mode::Pulse) {
+  } else if (pattern == Mode::Pulse) {
     if (elapsed % pulsePeriodMs >= pulseOnMs) duty = 0;
-  } else if (mode == Mode::Wave) {
+  } else if (pattern == Mode::Wave) {
     // The selected level sets the crest. The wave only reduces duty from there.
     const uint32_t waveAge = elapsed % waveCycleMs;
     if (waveAge >= motorKickMs) {
@@ -518,23 +527,33 @@ void updateMotor(uint32_t now) {
       const uint8_t floor = (duty * waveFloorPercent + 50) / 100;
       duty -= (duty - floor) * fall / waveFadeMs;
     }
-  } else if (mode == Mode::Grain) {
+  } else if (pattern == Mode::Grain) {
     duty = duty * grainEnvelope[(elapsed / 70) % sizeof(grainEnvelope)] / 100;
   }
   if (!setMotorDuty(duty)) stopOutputs("Motor PWM fault");
 }
 
 void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
-  if (mode != Mode::Off) return;
+  if (viaBle) {
+    if (bleMotorMode != Mode::Off ||
+        (mode != Mode::Off && !(mode == Mode::Heat && bleOwnsSession))) return;
+  } else if (hasActiveOutputs()) {
+    return;
+  }
   if (!motorReady) {
     report("Motor PWM unavailable.\n");
     return;
   }
-  sessionStarted = now;
-  mode = pattern;
-  bleOwnsSession = viaBle;
+  if (viaBle) {
+    bleMotorStarted = now;
+    bleMotorMode = pattern;
+    bleOwnsSession = true;
+  } else {
+    sessionStarted = now;
+    mode = pattern;
+  }
   const uint32_t durationMs = viaBle ? wearableSessionMs : motorSessionMs;
-  report("Motor %s for up to %lu seconds\n", modeName(),
+  report("Vibration for up to %lu seconds\n",
          static_cast<unsigned long>(durationMs / 1000));
 }
 
@@ -549,7 +568,7 @@ bool updateControlButton(uint32_t now) {
     controlButtonDown = true;
     controlButtonPressedAt = now;
   }
-  if (!controlButtonHandled && mode != Mode::Off &&
+  if (!controlButtonHandled && hasActiveOutputs() &&
       now - controlButtonPressedAt >= controlPressMs) {
     controlButtonHandled = true;
     stopOutputs("Wearable button stop");
@@ -658,6 +677,7 @@ void setup() {
 void loop() {
   const auto bleEvents = motorBle.poll();
   uint32_t now = millis();
+  const bool wasActive = hasActiveOutputs();
   const bool buttonDown = updateControlButton(now);
   if (bleEvents.stop || (bleOwnsSession && !bleEvents.ownsControls)) {
     stopOutputs("BLE stop or disconnect");
@@ -675,16 +695,18 @@ void loop() {
 
   now = millis();
   if (isHeatingMode()) updateHeat(now);
-  else if (mode != Mode::Off) updateMotor(now);
+  if (bleMotorMode != Mode::Off || (!isHeatingMode() && mode != Mode::Off)) updateMotor(now);
 
   constexpr Mode patterns[] = {Mode::Steady, Mode::Wave, Mode::Pulse, Mode::Grain};
-  if (!buttonDown && !bleEvents.stop && mode == Mode::Off) {
-    if (bleEvents.pattern > 0 && now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
+  if (!buttonDown && !bleEvents.stop && (!wasActive || hasActiveOutputs()) &&
+      now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
+    if (bleEvents.pattern > 0 && bleMotorMode == Mode::Off &&
+        (mode == Mode::Off || (mode == Mode::Heat && bleOwnsSession))) {
       motorLevel = bleEvents.level - 1;
       startVibration(patterns[bleEvents.pattern - 1], now, true);
-    } else if (cutoffVerified && ntcCalibrated && bleEvents.heatArmed &&
+    } else if (mode == Mode::Off && cutoffVerified && ntcCalibrated && bleEvents.heatArmed &&
                bleEvents.heatSelection > 0 &&
-               now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
+               (bleMotorMode == Mode::Off || bleEvents.heatSelection != 4)) {
       const bool comparison = bleEvents.heatSelection == 4;
       const float setpoint = comparison ? calibrationTargetC :
           bleEvents.heatSelection == 5 ? bleEvents.customHeatTarget :
@@ -705,7 +727,7 @@ void loop() {
   uint8_t activePattern = 0;
   if (bleOwnsSession) {
     for (uint8_t i = 0; i < 4; ++i) {
-      if (patterns[i] == mode) activePattern = i + 1;
+      if (patterns[i] == bleMotorMode) activePattern = i + 1;
     }
   }
   const bool regulated = usesQuietTemperature();
