@@ -7,6 +7,12 @@
 #include <stdarg.h>
 #include "motor_bench_ble.h"
 
+#if __has_include("wearable_pairing_pin.local.h")
+#include "wearable_pairing_pin.local.h"
+static_assert(MENOMATE_PAIRING_PIN >= 0 && MENOMATE_PAIRING_PIN <= 999999,
+              "The pairing PIN must fit six digits.");
+#endif
+
 #if !ARDUINO_USB_CDC_ON_BOOT || ARDUINO_USB_MODE != 1
 #error "Use ESP32C3 Dev Module with USB CDC On Boot enabled."
 #endif
@@ -74,7 +80,7 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
-constexpr uint8_t recoverySamplesRequired = 10;
+constexpr uint8_t recoverySamplesRequired = 3;
 static_assert(standardColdMaxOnMs <= heatPulseSlotMs * heatPulseSlots &&
                   highHeatWarmupMaxOnMs <= heatPulseSlotMs * boostPulseSlots,
               "The maximum on-time must fit in the pulse phase.");
@@ -544,11 +550,15 @@ void startBle() {
   Preferences settings;
   if (!settings.begin("wearable-ble")) return;
   BLEDevice::init("MenoMate-Wearable");
+#if defined(MENOMATE_PAIRING_PIN)
+  pairingPin = MENOMATE_PAIRING_PIN;
+#else
   pairingPin = settings.getUInt("pin", UINT32_MAX);
   if (pairingPin > 999999) {
     const uint32_t pin = esp_random() % 1000000;
     if (settings.putUInt("pin", pin) == sizeof(pin)) pairingPin = pin;
   }
+#endif
   settings.end();
   if (pairingPin <= 999999) motorBle.begin(pairingPin);
 }
