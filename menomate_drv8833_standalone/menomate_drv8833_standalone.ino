@@ -33,7 +33,7 @@ constexpr float normalHoldTransitionStartC = 0.65f;
 constexpr float heatHoldMarginAboveC = 0.2f;
 constexpr float heatTrendDeadbandC = 0.04f;
 constexpr float heatTrendFullC = 0.08f;
-constexpr float heatTrendMaxTrimMs = 40.0f;
+constexpr float heatTrendMaxTrimMs = 20.0f;
 constexpr float maintenanceMsPerDegree = 21.0f;
 constexpr float maintenanceAt35C = 110.0f;
 constexpr float maintenanceAt38C = 170.0f;
@@ -246,8 +246,11 @@ uint32_t controlledHeatPulseMs(float trendC) {
     return lroundf(heatHoldMaxOnMs + (warmupPulseMs - heatHoldMaxOnMs) * transition);
   }
 
-  const float holdFraction = fmaxf(0.0f, errorC / normalHoldBandBelowC);
-  const float aboveTargetScale = fminf(1.0f, headroomC / heatHoldMarginAboveC);
+  const float belowTarget = fmaxf(0.0f, errorC / normalHoldBandBelowC);
+  const float aboveTarget = fmaxf(0.0f, -errorC / heatHoldMarginAboveC);
+  // Feed more of the allowed hold power near target while preserving both endpoints.
+  const float holdFraction = belowTarget * (2.0f - belowTarget);
+  const float aboveTargetScale = 1.0f - aboveTarget * aboveTarget;
   float pulseMs = (maintenancePulseMs + (heatHoldMaxOnMs - maintenancePulseMs) *
       holdFraction) * aboveTargetScale;
   if (fabsf(trendC) > heatTrendDeadbandC) {
