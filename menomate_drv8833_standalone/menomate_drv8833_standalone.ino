@@ -46,10 +46,11 @@ constexpr float maintenanceDecreaseMs = 4.0f;
 constexpr uint32_t heatCycleMs = 600;
 constexpr uint32_t heatPulseSlotMs = 30;
 constexpr uint32_t heatPulseSlots = 15;
-constexpr uint32_t heatPulsePhaseMs = heatPulseSlotMs * heatPulseSlots;
+constexpr uint32_t boostPulseSlots = 16;
 constexpr uint32_t heatHoldMaxOnMs = 300;
 constexpr uint32_t heatWarmupMaxOnMs = 360;
-constexpr uint32_t highHeatWarmupMaxOnMs = 420;
+constexpr uint32_t standardColdMaxOnMs = 420;
+constexpr uint32_t highHeatWarmupMaxOnMs = 480;
 constexpr uint32_t probeCycleMs = 2000;
 constexpr uint32_t probeMaxOnMs = 1000;
 constexpr uint32_t ntcQuietMs = 100;
@@ -69,9 +70,10 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
-static_assert(highHeatWarmupMaxOnMs <= heatPulsePhaseMs,
+static_assert(standardColdMaxOnMs <= heatPulseSlotMs * heatPulseSlots &&
+                  highHeatWarmupMaxOnMs <= heatPulseSlotMs * boostPulseSlots,
               "The maximum on-time must fit in the pulse phase.");
-static_assert(heatCycleMs - heatPulsePhaseMs > ntcQuietMs,
+static_assert(heatCycleMs - heatPulseSlotMs * boostPulseSlots > ntcQuietMs,
               "Warm-up needs an off window long enough for a settled ADC sample.");
 constexpr uint32_t sensorStaleMs = 350;
 constexpr uint8_t motorLevels[] = {191, 217, 242};  // 75%, 85%, 95%.
@@ -240,7 +242,8 @@ uint32_t controlledHeatPulseMs(float trendC) {
     const uint32_t maxOnMs = normalHeatMaxOnMs();
     const float boost = fmaxf(0.0f, fminf(1.0f, (errorC - warmupBoostStartErrorC) /
         (warmupBoostFullErrorC - warmupBoostStartErrorC)));
-    const float warmupPulseMs = maxOnMs + (highHeatWarmupMaxOnMs - maxOnMs) * boost;
+    const uint32_t coldMaxOnMs = maxOnMs > standardColdMaxOnMs ? maxOnMs : standardColdMaxOnMs;
+    const float warmupPulseMs = maxOnMs + (coldMaxOnMs - maxOnMs) * boost;
     const float transition = fminf(1.0f, (errorC - normalHoldBandBelowC) /
         (normalHoldTransitionStartC - normalHoldBandBelowC));
     return lroundf(heatHoldMaxOnMs + (warmupPulseMs - heatHoldMaxOnMs) * transition);
@@ -265,11 +268,11 @@ uint32_t controlledHeatPulseMs(float trendC) {
 }
 
 bool isDistributedHeatOn(uint32_t elapsedMs, uint32_t onTimeMs) {
-  if (elapsedMs >= heatPulsePhaseMs) return false;
+  const uint32_t slots = onTimeMs > standardColdMaxOnMs ? boostPulseSlots : heatPulseSlots;
+  if (elapsedMs >= heatPulseSlotMs * slots) return false;
   const uint32_t slot = elapsedMs / heatPulseSlotMs;
   // Allocate whole milliseconds without rounding away any of the on-time budget.
-  const uint32_t slotOnMs = (slot + 1) * onTimeMs / heatPulseSlots -
-      slot * onTimeMs / heatPulseSlots;
+  const uint32_t slotOnMs = (slot + 1) * onTimeMs / slots - slot * onTimeMs / slots;
   return elapsedMs % heatPulseSlotMs < slotOnMs;
 }
 
