@@ -84,7 +84,7 @@ class MotorBenchBle {
 
  private:
   static constexpr uint8_t magic = 0x4d;
-  static constexpr uint8_t version = 3;
+  static constexpr uint8_t version = 4;
   static constexpr uint32_t discoveryMs = 60000;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
@@ -183,10 +183,11 @@ class MotorBenchBle {
     const bool stop = size == 4 && bytes[3] == 0;
     const bool startMotor = size == 6 && bytes[3] == 1 &&
                             bytes[4] >= 1 && bytes[4] <= 4 && bytes[5] >= 1 && bytes[5] <= 3;
-    const bool startHeat = bytes[2] == version && size == 5 && bytes[3] == 2 &&
+    const bool supportsHeat = bytes[2] >= 3;
+    const bool startHeat = supportsHeat && size == 5 && bytes[3] == 2 &&
                            bytes[4] >= 1 && bytes[4] <= 4;
-    const bool keepHeat = bytes[2] == version && size == 4 && bytes[3] == 3;
-    const bool startCustom = bytes[2] == version && size == 5 && bytes[3] == 4 &&
+    const bool keepHeat = supportsHeat && size == 4 && bytes[3] == 3;
+    const bool startCustom = supportsHeat && size == 5 && bytes[3] == 4 &&
                              bytes[4] >= minHeatTarget && bytes[4] <= maxHeatTarget;
     if (!startMotor && !stop && !startHeat && !keepHeat && !startCustom) return;
     const uint32_t now = millis();
@@ -197,12 +198,13 @@ class MotorBenchBle {
         pendingPattern_ = 0;
         pendingHeat_ = 0;
       } else if (!stopPending_) {
-        if (keepHeat && heatArmed_) {
+        if (keepHeat) {
           lastHeatContact_ = now;
         } else if (pendingPattern_ == 0 && pendingHeat_ == 0) {
           if (startMotor) {
             pendingPattern_ = bytes[4];
             pendingLevel_ = bytes[5];
+            lastHeatContact_ = now;
           } else if ((startHeat || startCustom) && heatArmed_) {
             pendingHeat_ = startCustom ? 5 : bytes[4];
             pendingCustomTarget_ = startCustom ? bytes[4] : 0;

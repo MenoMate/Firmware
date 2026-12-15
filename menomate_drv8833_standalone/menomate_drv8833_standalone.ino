@@ -12,6 +12,9 @@
 constexpr int heaterPin = 4;  // IN1. IN2 is grounded.
 constexpr int motorPin = 5;   // IN3. IN4 is grounded.
 constexpr int ntcPin = 0;
+constexpr int controlButtonPin = 9;  // SuperMini BOOT, read only after startup.
+constexpr uint32_t controlPressMs = 30;
+constexpr uint32_t pairPressMs = 1200;
 
 // Update these from the reference measurements before enabling powered heat.
 constexpr float dividerMv = 3300.0f;
@@ -61,6 +64,7 @@ constexpr uint32_t bleHeatLeaseMs = 1500;
 constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
+constexpr uint32_t wearableMotorSessionMs = 60000;
 constexpr uint32_t motorKickMs = 250;
 constexpr uint32_t motorRampMs = 150;
 constexpr uint32_t combinedHeaterDelayMs = 500;
@@ -101,6 +105,9 @@ const char* heatFault = nullptr;
 bool motorReady = false;
 bool heaterOn = false;
 bool heaterOffSampleReady = false;
+bool controlButtonDown = false;
+bool controlButtonHandled = false;
+uint32_t controlButtonPressedAt = 0;
 bool sampledHeaterOn = false;
 bool traceNtc = false;
 bool calibrationHolding = false;
@@ -450,7 +457,7 @@ void updateMotor(uint32_t now) {
     }
     return;
   }
-  if (elapsed >= motorSessionMs) {
+  if (elapsed >= (bleOwnsSession ? wearableMotorSessionMs : motorSessionMs)) {
     stopOutputs("Motor session ended");
     return;
   }
@@ -488,7 +495,31 @@ void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
   sessionStarted = now;
   mode = pattern;
   bleOwnsSession = viaBle;
-  report("Motor %s for 5 seconds\n", modeName());
+  report("Motor %s for up to %u seconds\n", modeName(), viaBle ? 60u : 5u);
+}
+
+bool updateControlButton(uint32_t now, bool bleOwnsControls) {
+  const bool down = digitalRead(controlButtonPin) == LOW;
+  if (!down) {
+    controlButtonDown = false;
+    controlButtonHandled = false;
+    return false;
+  }
+  if (!controlButtonDown) {
+    controlButtonDown = true;
+    controlButtonPressedAt = now;
+  }
+  if (!controlButtonHandled && mode != Mode::Off &&
+      now - controlButtonPressedAt >= controlPressMs) {
+    controlButtonHandled = true;
+    stopOutputs("Wearable button stop");
+  }
+  if (!controlButtonHandled && mode == Mode::Off && !bleOwnsControls &&
+      now - controlButtonPressedAt >= pairPressMs) {
+    controlButtonHandled = true;
+    motorBle.arm(cutoffVerified && ntcCalibrated);
+  }
+  return true;
 }
 
 void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
@@ -558,6 +589,7 @@ void setup() {
   digitalWrite(heaterPin, LOW);
   pinMode(motorPin, OUTPUT);
   digitalWrite(motorPin, LOW);
+  pinMode(controlButtonPin, INPUT_PULLUP);
 
   motorReady = ledcAttach(motorPin, 20000, 8);
   if (motorReady && !ledcWrite(motorPin, 0)) {
@@ -577,11 +609,12 @@ void loop() {
   uint32_t now = millis();
   const auto bleEvents = motorBle.poll(now);
   now = millis();
+  const bool buttonDown = updateControlButton(now, bleEvents.ownsControls);
   if (bleEvents.stop || (bleOwnsSession && !bleEvents.ownsControls)) {
     stopOutputs("BLE stop or disconnect");
   }
-  if (bleHeatSelection != 0 && now - bleEvents.lastHeatContact >= bleHeatLeaseMs) {
-    stopOutputs("BLE heat keepalive expired");
+  if (bleOwnsSession && now - bleEvents.lastHeatContact >= bleHeatLeaseMs) {
+    stopOutputs("BLE session keepalive expired");
   }
   if (!Serial && mode != Mode::Off && !bleOwnsSession) stopOutputs("USB serial disconnected");
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
@@ -596,8 +629,8 @@ void loop() {
   else if (mode != Mode::Off) updateMotor(now);
 
   constexpr Mode patterns[] = {Mode::Steady, Mode::Wave, Mode::Pulse, Mode::Grain};
-  if (!bleEvents.stop && mode == Mode::Off) {
-    if (bleEvents.pattern > 0) {
+  if (!buttonDown && !bleEvents.stop && mode == Mode::Off) {
+    if (bleEvents.pattern > 0 && now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
       motorLevel = bleEvents.level - 1;
       startVibration(patterns[bleEvents.pattern - 1], now, true);
     } else if (bleEvents.heatArmed && bleEvents.heatSelection > 0 &&
@@ -614,7 +647,10 @@ void loop() {
     }
   }
   if (Serial && Serial.available()) {
-    handleCommand(Serial.read(), millis(), bleEvents.ownsControls);
+    const char command = Serial.read();
+    if (!buttonDown || command == 's') {
+      handleCommand(command, millis(), bleEvents.ownsControls);
+    }
   }
   uint8_t activePattern = 0;
   if (bleOwnsSession) {
