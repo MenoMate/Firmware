@@ -58,13 +58,12 @@ constexpr uint32_t probeCycleMs = 2000;
 constexpr uint32_t probeMaxOnMs = 1000;
 constexpr uint32_t ntcQuietMs = 100;
 constexpr uint32_t quietSampleStaleMs = 700;
-constexpr uint32_t heatSessionMs = 30 * 60 * 1000;
+constexpr uint32_t wearableSessionMs = 30 * 60 * 1000;
 constexpr uint32_t comparisonWarmupMs = 90000;
 constexpr uint32_t bleHeatLeaseMs = 1500;
 constexpr uint32_t calibrationHoldMs = 60000;
 constexpr uint32_t heatProbeMs = 5000;
 constexpr uint32_t motorSessionMs = 5000;
-constexpr uint32_t wearableMotorSessionMs = 60000;
 constexpr uint32_t motorKickMs = 250;
 constexpr uint32_t motorRampMs = 150;
 constexpr uint32_t combinedHeaterDelayMs = 500;
@@ -404,7 +403,7 @@ void updateHeat(uint32_t now) {
       heatPulseMs = 0;
       report("Calibration hold started | Record paired readings for 60 seconds\n");
     }
-  } else if (elapsed >= (isProbe ? heatProbeMs : heatSessionMs)) {
+  } else if (elapsed >= (isProbe ? heatProbeMs : wearableSessionMs)) {
     stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
     return;
   }
@@ -457,7 +456,7 @@ void updateMotor(uint32_t now) {
     }
     return;
   }
-  if (elapsed >= (bleOwnsSession ? wearableMotorSessionMs : motorSessionMs)) {
+  if (elapsed >= (bleOwnsSession ? wearableSessionMs : motorSessionMs)) {
     stopOutputs("Motor session ended");
     return;
   }
@@ -495,7 +494,9 @@ void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
   sessionStarted = now;
   mode = pattern;
   bleOwnsSession = viaBle;
-  report("Motor %s for up to %u seconds\n", modeName(), viaBle ? 60u : 5u);
+  const uint32_t durationMs = viaBle ? wearableSessionMs : motorSessionMs;
+  report("Motor %s for up to %lu seconds\n", modeName(),
+         static_cast<unsigned long>(durationMs / 1000));
 }
 
 bool updateControlButton(uint32_t now, bool bleOwnsControls) {

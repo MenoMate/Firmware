@@ -72,7 +72,7 @@ Normal heat seeds a bounded maintenance estimate from the start-to-target gap or
 ## Phone controls
 
 1. Power on the wearable. With the outputs idle and the phone disconnected, hold the SuperMini **BOOT** button for about 1.2 seconds. Release the button before starting a session. Press BOOT only after startup because holding it during reset selects the bootloader.
-2. In **Device**, scan or connect to the saved **MenoMate-Wearable** within 60 seconds. Set a heat target or choose a vibration pattern and intensity. Heat and vibration run one at a time. Heat has a 30-minute cap, and vibration has a one-minute cap. Heat requires the installed cutoff and thermistor calibration to be verified in firmware.
+2. In **Device**, scan or connect to the saved **MenoMate-Wearable** within 60 seconds. Set a heat target or choose a vibration pattern and intensity. Heat and vibration run one at a time. Heat and vibration each have a 30-minute cap. Heat requires the installed cutoff and thermistor calibration to be verified in firmware.
 3. Tap **Stop** or press BOOT on the wearable to stop the active session. Keep the physical power switch accessible. The firmware stops on disconnect or after 1.5 seconds without a keepalive. A new session requires an explicit start.
 4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. If the service cannot start, keep the app in the foreground. USB diagnostics remain available for commissioning. Local pairing requires a button press or a USB command and is not authenticated.
 
