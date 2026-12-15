@@ -28,8 +28,9 @@ constexpr float dividerMv = 3300.0f;
 constexpr float fixedOhms = 1920.0f;
 constexpr float ntcOhmsAt25C = 2200.0f;
 constexpr float betaKelvin = 3950.0f;
-constexpr bool ntcCalibrated = false;
+constexpr bool ntcCalibrated = true;
 constexpr bool cutoffVerified = true;
+
 
 // Off-body commissioning values. Temperatures are at the NTC on the pad.
 constexpr float heatSetpointsC[] = {MotorBenchBle::minHeatTarget, 38.0f, MotorBenchBle::maxHeatTarget};
