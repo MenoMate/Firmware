@@ -19,6 +19,8 @@ class MotorBenchBle {
   struct Events {
     bool ownsControls;
     bool stop;
+    bool stopHeat;
+    bool stopMotor;
     uint8_t pattern;
     uint8_t level;
     bool heatArmed;
@@ -34,12 +36,14 @@ class MotorBenchBle {
 
   Events poll() {
     portENTER_CRITICAL(&lock_);
-    Events result{connection_ != noConnection, stopPending_,
+    Events result{connection_ != noConnection, stopPending_, stopHeatPending_, stopMotorPending_,
                   pendingPattern_, pendingLevel_, authenticated_, pendingHeat_,
                   pendingCustomTarget_, lastHeatContact_};
     const bool advertise = restartAdvertising_ && connection_ == noConnection;
     restartAdvertising_ = false;
     stopPending_ = false;
+    stopHeatPending_ = false;
+    stopMotorPending_ = false;
     pendingPattern_ = 0;
     pendingHeat_ = 0;
     const uint16_t rejected = rejected_;
@@ -75,7 +79,7 @@ class MotorBenchBle {
 
  private:
   static constexpr uint8_t magic = 0x4d;
-  static constexpr uint8_t version = 6;
+  static constexpr uint8_t version = 7;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
   static constexpr const char* commandUuid = "00000002-e099-4d24-a5e9-1152a2818987";
@@ -203,6 +207,8 @@ class MotorBenchBle {
     if (size < 4 || bytes[0] != magic || bytes[1] != magic ||
         bytes[2] < 1 || bytes[2] > version) return;
     const bool stop = size == 4 && bytes[3] == 0;
+    const bool stopHeat = bytes[2] >= 7 && size == 4 && bytes[3] == 5;
+    const bool stopMotor = bytes[2] >= 7 && size == 4 && bytes[3] == 6;
     const bool startMotor = size == 6 && bytes[3] == 1 &&
                             bytes[4] >= 1 && bytes[4] <= 4 && bytes[5] >= 1 && bytes[5] <= 3;
     const bool supportsHeat = bytes[2] >= 3;
@@ -211,7 +217,8 @@ class MotorBenchBle {
     const bool keepHeat = supportsHeat && size == 4 && bytes[3] == 3;
     const bool startCustom = supportsHeat && size == 5 && bytes[3] == 4 &&
                              bytes[4] >= minHeatTarget && bytes[4] <= maxHeatTarget;
-    if (!startMotor && !stop && !startHeat && !keepHeat && !startCustom) return;
+    if (!startMotor && !stop && !stopHeat && !stopMotor &&
+        !startHeat && !keepHeat && !startCustom) return;
     const uint32_t now = millis();
     portENTER_CRITICAL(&lock_);
     if (connection_ == id && authenticated_) {
@@ -222,12 +229,18 @@ class MotorBenchBle {
       } else if (!stopPending_) {
         if (keepHeat) {
           lastHeatContact_ = now;
+        } else if (stopHeat) {
+          stopHeatPending_ = true;
+          pendingHeat_ = 0;
+        } else if (stopMotor) {
+          stopMotorPending_ = true;
+          pendingPattern_ = 0;
         } else if (pendingPattern_ == 0 && pendingHeat_ == 0) {
-          if (startMotor) {
+          if (startMotor && !stopMotorPending_) {
             pendingPattern_ = bytes[4];
             pendingLevel_ = bytes[5];
             lastHeatContact_ = now;
-          } else if (startHeat || startCustom) {
+          } else if ((startHeat || startCustom) && !stopHeatPending_) {
             pendingHeat_ = startCustom ? 5 : bytes[4];
             pendingCustomTarget_ = startCustom ? bytes[4] : 0;
             lastHeatContact_ = now;
@@ -249,6 +262,8 @@ class MotorBenchBle {
   bool restartAdvertising_ = false;
   bool authenticated_ = false;
   bool stopPending_ = false;
+  bool stopHeatPending_ = false;
+  bool stopMotorPending_ = false;
   uint32_t lastStatus_ = 0;
   uint8_t pendingPattern_ = 0;
   uint8_t pendingLevel_ = 1;

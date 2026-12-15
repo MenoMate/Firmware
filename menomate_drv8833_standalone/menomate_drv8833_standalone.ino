@@ -188,17 +188,38 @@ void setHeaterOutput(bool on, uint32_t now) {
   heaterOn = on;
 }
 
-void stopOutputs(const char* reason) {
+void clearHeatOutput() {
   setHeaterOutput(false, millis());
   heatPulseMs = 0;
   calibrationHolding = false;
-  bool motorStopped = setMotorDuty(0);
+  bleHeatSelection = 0;
+  targetC = 0.0f;
+}
+
+void stopOutputs(const char* reason) {
+  clearHeatOutput();
+  const bool motorStopped = setMotorDuty(0);
   mode = Mode::Off;
   bleMotorMode = Mode::Off;
   bleOwnsSession = false;
-  bleHeatSelection = 0;
-  targetC = 0.0f;
   report("OFF | %s%s\n", reason, motorStopped ? "" : " | PWM fault");
+}
+
+void stopBleHeat(const char* reason) {
+  clearHeatOutput();
+  mode = Mode::Off;
+  bleOwnsSession = bleMotorMode != Mode::Off;
+  report("Heat off | %s\n", reason);
+}
+
+void stopBleMotor(const char* reason) {
+  if (!setMotorDuty(0)) {
+    stopOutputs("Motor PWM fault");
+    return;
+  }
+  bleMotorMode = Mode::Off;
+  bleOwnsSession = isHeatingMode();
+  report("Vibration off | %s\n", reason);
 }
 
 void tripHeat(const char* reason, bool recoverable = false) {
@@ -450,7 +471,11 @@ void updateHeat(uint32_t now) {
       report("Calibration hold started | Record paired readings for 60 seconds\n");
     }
   } else if (elapsed >= (isProbe ? heatProbeMs : wearableSessionMs)) {
-    stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
+    if (!isProbe && bleOwnsSession) {
+      stopBleHeat("Heat session ended");
+    } else {
+      stopOutputs(combined ? "Combined check ended" : isProbe ? "Heat probe ended" : "Heat session ended");
+    }
     return;
   }
   if (combined) {
@@ -505,7 +530,8 @@ void updateMotor(uint32_t now) {
     return;
   }
   if (elapsed >= (viaBle ? wearableSessionMs : motorSessionMs)) {
-    stopOutputs("Motor session ended");
+    if (viaBle) stopBleMotor("Vibration session ended");
+    else stopOutputs("Motor session ended");
     return;
   }
 
@@ -685,6 +711,8 @@ void loop() {
   if (bleOwnsSession && now - bleEvents.lastHeatContact >= bleHeatLeaseMs) {
     stopOutputs("BLE session keepalive expired");
   }
+  if (bleOwnsSession && bleEvents.stopHeat && isHeatingMode()) stopBleHeat("BLE stop");
+  if (bleOwnsSession && bleEvents.stopMotor && bleMotorMode != Mode::Off) stopBleMotor("BLE stop");
   if (!Serial && mode != Mode::Off && !bleOwnsSession) stopOutputs("USB serial disconnected");
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
     tripHeat("NTC sample expired", true);
