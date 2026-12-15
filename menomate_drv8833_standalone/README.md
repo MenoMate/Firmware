@@ -69,15 +69,17 @@ Normal heat seeds a bounded maintenance estimate from the start-to-target gap or
 
 ## Phone controls
 
-1. Power on the wearable. In **Device**, scan or connect to the saved **MenoMate-Wearable**. It is discoverable whenever it is powered and disconnected.
-2. To enable heat for this connection, hold **BOOT** for about 1.2 seconds while connected and idle, then release it and choose a heat target in the app. Press BOOT only after startup because holding it during reset selects the bootloader. Heat and vibration run one at a time and each has a 30-minute cap. Heat requires the installed cutoff and thermistor calibration to be verified in firmware.
+1. Before closing the enclosure, send `i` over USB Serial Monitor to read the individual six-digit pairing PIN. Save it for future setup. Use the updated app with protocol version 5.
+2. In **Device**, scan for **MenoMate-Wearable** and connect. Enter the PIN at the Android Bluetooth pairing prompt on first setup. The ESP32 and phone remember that Bluetooth bond. On later power-ups, connect normally and start heat or vibration in the app.
 3. Tap **Stop** or press BOOT on the wearable to stop the active session. Keep the physical power switch accessible. The firmware stops on disconnect or after 1.5 seconds without a keepalive. A new session requires an explicit start.
-4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. If the service cannot start, keep the app in the foreground. USB diagnostics remain available for commissioning. A phone can connect without local action, and heat permission clears on disconnect.
+4. On Android, allow notifications to use the ongoing wearable notification and its **Stop** action during screen-off operation. The app reports an error if the Android service cannot start. USB diagnostics remain available for commissioning. The device advertises when powered and disconnected. Controls become available after Bluetooth authentication. Heat and vibration run one at a time with a 30-minute cap each. Heat also requires verified cutoff and sensor calibration.
+
+If the NTC becomes invalid or stale, the heater stops. Once ten consecutive settled readings are valid at or below 38 °C, a new heat session can be started. Overtemperature faults still require manual clearing.
 
 Heat settings are thermistor targets. Validate the hottest skin-facing point and independent cutoff with the assembled enclosure and intended power supply before body contact.
 
 ## BLE protocol
 
-The service and characteristic UUIDs are unchanged. Version 4 uses the same 13-byte frame as version 3, with the header `4d 4d 04`. Fields carry connection and PWM flags, pattern, level, duty, signed little-endian centi-Celsius, faults, heat flags, heat selection, and target. Heat flags bits 0–3 indicate cutoff verified, calibrated, armed, and output on. Selection 0 is idle, 4 is the service thermometer comparison, and 5 is a requested target.
+The service and characteristic UUIDs are unchanged. Version 5 uses the same 13-byte frame as version 4, with the header `4d 4d 05`. Fields carry connection and PWM flags, pattern, level, duty, signed little-endian centi-Celsius, faults, heat flags, heat selection, and target. Heat flags bits 0–3 indicate cutoff verified, calibrated, armed, and output on. Selection 0 is idle, 4 is the service thermometer comparison, and 5 is a requested target.
 
-Commands are `00` stop, `01 pattern level` vibration start, `02 selection` heat comparison, `03` session keepalive, and `04 target` normal heat start. The target is an integer from 35 through 42. Patterns 1–4 are Steady, Wave, Pulse, and Grain. Levels are 1–3. Use the updated app with version 4 firmware so vibration receives the same keepalive protection as heat. USB commands retain their diagnostic durations.
+Commands are `00` stop, `01 pattern level` vibration start, `02 selection` heat comparison, `03` session keepalive, and `04 target` normal heat start. The target is an integer from 35 through 42. Patterns 1–4 are Steady, Wave, Pulse, and Grain. Levels are 1–3. Use the updated app with version 5 firmware so vibration receives the same keepalive protection as heat. USB commands retain their diagnostic durations.

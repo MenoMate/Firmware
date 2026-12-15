@@ -3,7 +3,12 @@
 #include <Arduino.h>
 #include <BLE2902.h>
 #include <BLEDevice.h>
+#include <BLESecurity.h>
 #include <BLEServer.h>
+
+#if !defined(CONFIG_NIMBLE_ENABLED)
+#error "The wearable BLE controls require the ESP32-C3 NimBLE stack."
+#endif
 
 // BLE callbacks only move data across the mailbox. The sketch loop owns all GPIOs.
 class MotorBenchBle {
@@ -22,21 +27,15 @@ class MotorBenchBle {
     uint32_t lastHeatContact;
   };
 
-  void begin() {
-    setupService();
+  void begin(uint32_t pin) {
+    setupService(pin);
     server_->startAdvertising();
-  }
-
-  void enableHeatForConnection() {
-    portENTER_CRITICAL(&lock_);
-    heatArmed_ = connection_ != noConnection;
-    portEXIT_CRITICAL(&lock_);
   }
 
   Events poll() {
     portENTER_CRITICAL(&lock_);
     Events result{connection_ != noConnection, stopPending_,
-                  pendingPattern_, pendingLevel_, heatArmed_, pendingHeat_,
+                  pendingPattern_, pendingLevel_, authenticated_, pendingHeat_,
                   pendingCustomTarget_, lastHeatContact_};
     const bool advertise = restartAdvertising_ && connection_ == noConnection;
     restartAdvertising_ = false;
@@ -59,13 +58,13 @@ class MotorBenchBle {
     if (status_ == nullptr || now - lastStatus_ < 200) return;
     portENTER_CRITICAL(&lock_);
     const bool connected = connection_ != noConnection;
-    const bool heatArmed = heatArmed_ && connected;
+    const bool authenticated = authenticated_ && connected;
     portEXIT_CRITICAL(&lock_);
     const uint16_t temp = static_cast<uint16_t>(temperature);
-    const uint8_t flags = (connected ? 1 : 0) | (motorReady ? 2 : 0) |
+    const uint8_t flags = (connected ? 1 : 0) | (motorReady && authenticated ? 2 : 0) |
                           (duty > 0 ? 4 : 0) | (validNtc ? 8 : 0);
     const uint8_t heatFlags = (cutoffVerified ? 1 : 0) | (calibrated ? 2 : 0) |
-                              (heatArmed ? 4 : 0) | (heaterOn ? 8 : 0);
+                              (authenticated && cutoffVerified && calibrated ? 4 : 0) | (heaterOn ? 8 : 0);
     const uint8_t frame[] = {magic, magic, version, flags, pattern, level, duty,
                              static_cast<uint8_t>(temp), static_cast<uint8_t>(temp >> 8), faults,
                              heatFlags, heatSelection, heatTarget};
@@ -76,7 +75,7 @@ class MotorBenchBle {
 
  private:
   static constexpr uint8_t magic = 0x4d;
-  static constexpr uint8_t version = 4;
+  static constexpr uint8_t version = 5;
   static constexpr uint16_t noConnection = UINT16_MAX;
   static constexpr const char* serviceUuid = "00000001-e099-4d24-a5e9-1152a2818987";
   static constexpr const char* commandUuid = "00000002-e099-4d24-a5e9-1152a2818987";
@@ -123,13 +122,31 @@ class MotorBenchBle {
     MotorBenchBle& owner_;
   };
 
-  void setupService() {
-    BLEDevice::init("MenoMate-Wearable");
+  class Security : public BLESecurityCallbacks {
+   public:
+    explicit Security(MotorBenchBle& owner) : owner_(owner) {}
+    bool onConfirmPIN(uint32_t) override { return false; }
+    void onAuthenticationComplete(ble_gap_conn_desc* connection, int status) override {
+      const auto& security = connection->sec_state;
+      owner_.authenticationChanged(connection->conn_handle,
+          status == 0 && security.encrypted && security.authenticated && security.bonded);
+    }
+   private:
+    MotorBenchBle& owner_;
+  };
+
+  void setupService(uint32_t pin) {
+    BLESecurity::setCapability(ESP_IO_CAP_OUT);
+    BLESecurity::setPassKey(true, pin);
+    BLESecurity::setAuthenticationMode(true, true, true);
+    BLESecurity::setForceAuthentication(true);
+    BLEDevice::setSecurityCallbacks(&security_);
     server_ = BLEDevice::createServer();
     server_->advertiseOnDisconnect(false);
     server_->setCallbacks(&connections_);
     BLEService* service = server_->createService(serviceUuid);
-    BLECharacteristic* command = service->createCharacteristic(commandUuid, BLECharacteristic::PROPERTY_WRITE);
+    BLECharacteristic* command = service->createCharacteristic(commandUuid,
+        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_AUTHEN);
     command->setCallbacks(&commands_);
     status_ = service->createCharacteristic(statusUuid,
         BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
@@ -155,13 +172,27 @@ class MotorBenchBle {
     portEXIT_CRITICAL(&lock_);
   }
 
+  void authenticationChanged(uint16_t id, bool authenticated) {
+    portENTER_CRITICAL(&lock_);
+    if (connection_ == id) {
+      authenticated_ = authenticated;
+      if (!authenticated) {
+        pendingPattern_ = 0;
+        pendingHeat_ = 0;
+        stopPending_ = true;
+        rejected_ = id;
+      }
+    }
+    portEXIT_CRITICAL(&lock_);
+  }
+
   void disconnected(uint16_t id) {
     portENTER_CRITICAL(&lock_);
     if (connection_ == id) {
       connection_ = noConnection;
       pendingPattern_ = 0;
       pendingHeat_ = 0;
-      heatArmed_ = false;
+      authenticated_ = false;
       stopPending_ = true;
       restartAdvertising_ = true;
     }
@@ -183,7 +214,7 @@ class MotorBenchBle {
     if (!startMotor && !stop && !startHeat && !keepHeat && !startCustom) return;
     const uint32_t now = millis();
     portENTER_CRITICAL(&lock_);
-    if (connection_ == id) {
+    if (connection_ == id && authenticated_) {
       if (stop) {
         stopPending_ = true;
         pendingPattern_ = 0;
@@ -196,7 +227,7 @@ class MotorBenchBle {
             pendingPattern_ = bytes[4];
             pendingLevel_ = bytes[5];
             lastHeatContact_ = now;
-          } else if ((startHeat || startCustom) && heatArmed_) {
+          } else if (startHeat || startCustom) {
             pendingHeat_ = startCustom ? 5 : bytes[4];
             pendingCustomTarget_ = startCustom ? bytes[4] : 0;
             lastHeatContact_ = now;
@@ -211,11 +242,12 @@ class MotorBenchBle {
   BLECharacteristic* status_ = nullptr;
   Connections connections_{*this};
   Commands commands_{*this};
+  Security security_{*this};
   portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   uint16_t connection_ = noConnection;
   uint16_t rejected_ = noConnection;
   bool restartAdvertising_ = false;
-  bool heatArmed_ = false;
+  bool authenticated_ = false;
   bool stopPending_ = false;
   uint32_t lastStatus_ = 0;
   uint8_t pendingPattern_ = 0;

@@ -1,6 +1,8 @@
 // Arduino-ESP32 3.x, ESP32-C3, USB CDC On Boot enabled.
 // Off-body bench use with a current-limited actuator supply.
 #include <Arduino.h>
+#include <Preferences.h>
+#include <esp_random.h>
 #include <math.h>
 #include <stdarg.h>
 #include "motor_bench_ble.h"
@@ -14,7 +16,6 @@ constexpr int motorPin = 5;   // IN3. IN4 is grounded.
 constexpr int ntcPin = 0;
 constexpr int controlButtonPin = 9;  // SuperMini BOOT, read only after startup.
 constexpr uint32_t controlPressMs = 30;
-constexpr uint32_t enableHeatPressMs = 1200;
 
 // Update these from the reference measurements before enabling powered heat.
 constexpr float dividerMv = 3300.0f;
@@ -73,6 +74,7 @@ constexpr uint32_t pulseOnMs = 400;
 constexpr uint32_t waveFadeMs = 500;
 constexpr uint32_t waveCycleMs = motorKickMs + 2 * waveFadeMs;
 constexpr uint32_t sampleIntervalMs = 100;
+constexpr uint8_t recoverySamplesRequired = 10;
 static_assert(standardColdMaxOnMs <= heatPulseSlotMs * heatPulseSlots &&
                   highHeatWarmupMaxOnMs <= heatPulseSlotMs * boostPulseSlots,
               "The maximum on-time must fit in the pulse phase.");
@@ -101,12 +103,15 @@ bool usesQuietTemperature() {
 }
 
 const char* heatFault = nullptr;
+bool recoverableNtcFault = false;
+uint8_t recoverySamples = 0;
 bool motorReady = false;
 bool heaterOn = false;
 bool heaterOffSampleReady = false;
 bool controlButtonDown = false;
 bool controlButtonHandled = false;
 uint32_t controlButtonPressedAt = 0;
+uint32_t pairingPin = UINT32_MAX;
 bool sampledHeaterOn = false;
 bool traceNtc = false;
 bool calibrationHolding = false;
@@ -180,8 +185,10 @@ void stopOutputs(const char* reason) {
   report("OFF | %s%s\n", reason, motorStopped ? "" : " | PWM fault");
 }
 
-void tripHeat(const char* reason) {
+void tripHeat(const char* reason, bool recoverable = false) {
   heatFault = reason;
+  recoverableNtcFault = recoverable;
+  recoverySamples = 0;
   stopOutputs(reason);
   report("Heat trip sample | %lu ms | %.0f mV | raw %.2f C | off-sample %.2f C | sampled heater %s +%lu ms\n",
          static_cast<unsigned long>(lastSample), sensorMv, temperatureC, quietTemperatureC,
@@ -212,6 +219,17 @@ void sampleNtc() {
     quietTemperatureC = sensorValid ? temperatureC : NAN;
     lastQuietSample = lastSample;
     heaterOffSampleReady = sensorValid;
+  }
+  if (recoverableNtcFault) {
+    if (heaterOffSampleReady && sensorValid && temperatureC <= heatResetC) {
+      if (++recoverySamples >= recoverySamplesRequired) {
+        heatFault = nullptr;
+        recoverableNtcFault = false;
+        report("NTC recovered | Heat available for a new session\n");
+      }
+    } else {
+      recoverySamples = 0;
+    }
   }
 }
 
@@ -325,8 +343,12 @@ bool canStartHeat(uint32_t now, bool closedLoop) {
     return false;
   }
   const float tripC = closedLoop ? heatTripC : diagnosticTripC;
-  if (!sensorValid || now - lastSample > sensorStaleMs || temperatureC >= tripC) {
-    tripHeat("Heat start blocked by temperature or sensor");
+  if (!sensorValid || now - lastSample > sensorStaleMs) {
+    tripHeat("Heat start blocked: NTC invalid or stale", true);
+    return false;
+  }
+  if (temperatureC >= tripC) {
+    tripHeat("Heat start blocked by temperature");
     return false;
   }
   return true;
@@ -372,12 +394,12 @@ void startHeatProbe(uint32_t now, bool combined) {
 
 void updateHeat(uint32_t now) {
   if (!sensorValid || now - lastSample > sensorStaleMs) {
-    tripHeat("NTC invalid or stale");
+    tripHeat("NTC invalid or stale", true);
     return;
   }
   const bool regulated = usesQuietTemperature();
   if (regulated && !freshQuietTemperature(now)) {
-    tripHeat("Heater-off NTC reading invalid or stale");
+    tripHeat("Heater-off NTC reading invalid or stale", true);
     return;
   }
   const float tripC = mode == Mode::Heat ? heatTripC : diagnosticTripC;
@@ -499,7 +521,7 @@ void startVibration(Mode pattern, uint32_t now, bool viaBle = false) {
          static_cast<unsigned long>(durationMs / 1000));
 }
 
-bool updateControlButton(uint32_t now, bool bleOwnsControls) {
+bool updateControlButton(uint32_t now) {
   const bool down = digitalRead(controlButtonPin) == LOW;
   if (!down) {
     controlButtonDown = false;
@@ -515,12 +537,20 @@ bool updateControlButton(uint32_t now, bool bleOwnsControls) {
     controlButtonHandled = true;
     stopOutputs("Wearable button stop");
   }
-  if (!controlButtonHandled && mode == Mode::Off && bleOwnsControls &&
-      now - controlButtonPressedAt >= enableHeatPressMs) {
-    controlButtonHandled = true;
-    if (cutoffVerified && ntcCalibrated) motorBle.enableHeatForConnection();
-  }
   return true;
+}
+
+void startBle() {
+  Preferences settings;
+  if (!settings.begin("wearable-ble")) return;
+  BLEDevice::init("MenoMate-Wearable");
+  pairingPin = settings.getUInt("pin", UINT32_MAX);
+  if (pairingPin > 999999) {
+    const uint32_t pin = esp_random() % 1000000;
+    if (settings.putUInt("pin", pin) == sizeof(pin)) pairingPin = pin;
+  }
+  settings.end();
+  if (pairingPin <= 999999) motorBle.begin(pairingPin);
 }
 
 void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
@@ -528,10 +558,16 @@ void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
     stopOutputs("Manual stop");
   } else if (command == '?') {
     report("m steady | w wave | p pulse | g grain | t motor test | +/- level | "
-           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | r clear fault\n",
+           "a calibrate %.0f C | b heat probe | c combined | h/j/k heat | s stop | n status | v trace | r clear fault | i pairing PIN\n",
            calibrationTargetC);
   } else if (command == 'n') {
     reportStatus();
+  } else if (command == 'i') {
+    if (pairingPin <= 999999) {
+      report("Bluetooth pairing PIN: %06lu\n", static_cast<unsigned long>(pairingPin));
+    } else {
+      report("Bluetooth pairing unavailable. Could not save a device PIN.\n");
+    }
   } else if (command == 'v') {
     traceNtc = !traceNtc;
     report("NTC trace %s\n", traceNtc ? "on (100 ms)" : "off (1 second)");
@@ -548,6 +584,7 @@ void handleCommand(int command, uint32_t now, bool bleOwnsControls) {
     if (sensorValid && temperatureC <= heatResetC &&
         now - lastSample <= sensorStaleMs) {
       heatFault = nullptr;
+      recoverableNtcFault = false;
       report("Heat fault cleared. Outputs remain off.\n");
     } else {
       report("Heat fault cannot be cleared. Check sensor and let pad cool.\n");
@@ -594,13 +631,13 @@ void setup() {
   Serial.setTxTimeoutMs(0);
   heaterChangedAt = millis();
   sampleNtc();
-  motorBle.begin();
+  startBle();
 }
 
 void loop() {
   const auto bleEvents = motorBle.poll();
   uint32_t now = millis();
-  const bool buttonDown = updateControlButton(now, bleEvents.ownsControls);
+  const bool buttonDown = updateControlButton(now);
   if (bleEvents.stop || (bleOwnsSession && !bleEvents.ownsControls)) {
     stopOutputs("BLE stop or disconnect");
   }
@@ -609,7 +646,7 @@ void loop() {
   }
   if (!Serial && mode != Mode::Off && !bleOwnsSession) stopOutputs("USB serial disconnected");
   if (isHeatingMode() && now - lastSample > sensorStaleMs) {
-    tripHeat("NTC sample expired");
+    tripHeat("NTC sample expired", true);
   }
   const bool settledSampleDue = usesQuietTemperature() && !heaterOn && !heaterOffSampleReady &&
       now - heaterChangedAt >= ntcQuietMs;
@@ -624,7 +661,8 @@ void loop() {
     if (bleEvents.pattern > 0 && now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
       motorLevel = bleEvents.level - 1;
       startVibration(patterns[bleEvents.pattern - 1], now, true);
-    } else if (bleEvents.heatArmed && bleEvents.heatSelection > 0 &&
+    } else if (cutoffVerified && ntcCalibrated && bleEvents.heatArmed &&
+               bleEvents.heatSelection > 0 &&
                now - bleEvents.lastHeatContact < bleHeatLeaseMs) {
       const bool comparison = bleEvents.heatSelection == 4;
       const float setpoint = comparison ? calibrationTargetC :
