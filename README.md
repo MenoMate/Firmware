@@ -2,7 +2,7 @@
 
 The MenoMate wearable uses an ESP32-C3 SuperMini and a dual-channel DRV8833 carrier. The firmware reads the NTC, regulates heat, drives patterned vibration, and exposes user controls and status over BLE.
 
-The [current sketch and bench guide](menomate_drv8833_standalone/README.md) covers wiring, local passkey provisioning, serial diagnostics, and the BLE protocol.
+The [current sketch and bench guide](menomate_drv8833_standalone/README.md) covers wiring, local passkey provisioning, serial diagnostics, and the BLE protocol. See the **calibration and cutoff flag warning** at the top of that guide before flashing a new or unverified board.
 
 ## Build and operate
 
