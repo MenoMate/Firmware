@@ -1,5 +1,7 @@
 # MenoMate standalone bench firmware
 
+> **Warning — unit-specific flags enabled in this checkout:** `menomate_drv8833_standalone.ino` currently has both `ntcCalibrated = true` and `cutoffVerified = true` for the commissioned bench unit. Before flashing a new, uncalibrated, or unverified board, set both flags to `false` and follow the off-body checks below.
+
 Open `menomate_drv8833_standalone.ino` in Arduino IDE. Use **ESP32C3 Dev Module**, Arduino-ESP32 **3.x**, **USB CDC On Boot enabled**, and **115200 baud**. Serial Monitor accepts one lowercase command at a time. Any line-ending setting works. No wireless connection is needed.
 
 ## Bench wiring
